@@ -8,6 +8,7 @@ import math
 import re
 import time
 import secrets
+import unicodedata
 import zipfile
 from pathlib import PurePosixPath
 from openpyxl import load_workbook, Workbook
@@ -16,6 +17,11 @@ from store import CATEGORIES, put_product, find_product
 
 HEADERS=("sku","name","category","color","price","size","stock","chest_cm","waist_cm","image","description")
 REQUIRED=set(HEADERS[:7])
+COLUMN_LABELS={
+    "sku":"Артикул","name":"Название","category":"Категория","color":"Цвет",
+    "price":"Цена, сом","size":"Размер","stock":"Остаток","chest_cm":"Обхват груди, см",
+    "waist_cm":"Обхват талии, см","image":"Имя фото в ZIP","description":"Описание",
+}
 SKU=re.compile(r"^[A-Z0-9_-]{2,40}$")
 SIZE=re.compile(r"^[A-Z0-9./-]{1,12}$")
 MAX_ROWS=300
@@ -140,16 +146,68 @@ def normalize(record):
             "waist":numeric(record.get("waist_cm"),"Обхват талии изделия",45,230),
             "description":row_value(record.get("description"),450),"image":row_value(record.get("image"),130)}
 
-def prepare(conn,user_id, raw,name, photo_zip=b""):
+def column_layout(head):
+    columns=[]
+    occurrences={}
+    for index, value in enumerate(head):
+        label=" ".join(str(value if value is not None else "").split())
+        if not label:
+            continue
+        key=unicodedata.normalize("NFKC",label).casefold()
+        occurrences[key]=occurrences.get(key,0)+1
+        columns.append({"key":f"{occurrences[key]}:{key}","label":label[:120],"index":index,
+                        "guess":ALIASES.get(key,key)})
+    if not columns:
+        raise InputError("В первой строке таблицы укажите названия колонок.")
+    signature=hashlib.sha256(json.dumps(sorted(column["key"] for column in columns),ensure_ascii=False).encode()).hexdigest()
+    return columns,signature,all(count==1 for count in occurrences.values())
+
+
+def inspect_columns(conn,raw,name):
+    incoming=records(raw,name)
+    try:
+        columns,signature,unique=column_layout(next(incoming,[]))
+        sample=next(incoming,[])
+    finally:
+        incoming.close()
+    guesses={}
+    for field in HEADERS:
+        matches=[column["key"] for column in columns if column["guess"]==field]
+        if len(matches)==1:guesses[field]=matches[0]
+    saved=conn.execute("SELECT mapping FROM import_mappings WHERE signature=?",(signature,)).fetchone() if unique else None
+    return {"signature":signature,"saved":bool(saved),"can_remember":unique,
+            "fields":[{"key":field,"label":COLUMN_LABELS[field],"required":field in REQUIRED} for field in HEADERS],
+            "columns":[{"key":column["key"],"label":column["label"],"position":column["index"]+1,
+                        "sample":row_value(sample[column["index"]],50) if column["index"]<len(sample) else ""}
+                       for column in columns],"mapping":json.loads(saved["mapping"]) if saved else guesses}
+
+
+def field_indexes(columns, mapping):
+    positions={column["key"]:column["index"] for column in columns}
+    if not isinstance(mapping,dict) or any(field not in HEADERS or not isinstance(key,str) or key not in positions
+                                          for field,key in mapping.items()):
+        raise InputError("Колонки изменились. Откройте таблицу заново и проверьте сопоставление.")
+    missing=[COLUMN_LABELS[field] for field in HEADERS if field in REQUIRED and field not in mapping]
+    if missing:
+        raise InputError("Выберите колонки: "+", ".join(missing)+".")
+    if len(set(mapping.values()))!=len(mapping):
+        raise InputError("Одну колонку можно назначить только одному полю.")
+    return {field:positions[key] for field,key in mapping.items()}
+
+
+def prepare(conn,user_id, raw,name, photo_zip=b"", *, mapping=None, signature=None, remember=False):
     photos=zip_photos(photo_zip)
     incoming=records(raw,name)
     head=next(incoming,[])
-    columns=[ALIASES.get(str(item or "").strip().lower(),str(item or "").strip().lower()) for item in head]
-    if not REQUIRED.issubset(columns):
-        raise InputError("В таблице не хватает колонок: "+", ".join(sorted(REQUIRED-set(columns)))+".")
-    labels=[c for c in columns if c]
-    if len(labels)!=len(set(labels)):
-        raise InputError("В таблице есть повторяющиеся колонки.")
+    columns,actual_signature,unique=column_layout(head)
+    if mapping is None:
+        labels=[column["guess"] for column in columns]
+        if len(labels)!=len(set(labels)):
+            raise InputError("В таблице есть повторяющиеся колонки.")
+        mapping={column["guess"]:column["key"] for column in columns if column["guess"] in HEADERS}
+    elif signature!=actual_signature:
+        raise InputError("Таблица изменилась. Проверьте её колонки заново.")
+    indexes=field_indexes(columns,mapping)
     rows=[]
     errors=[]
     by_sku={}
@@ -161,7 +219,7 @@ def prepare(conn,user_id, raw,name, photo_zip=b""):
         if not any(value not in (None,"") for value in values):
             continue
         try:
-            item=normalize(dict(zip(columns,values)))
+            item=normalize({field:values[index] if index<len(values) else None for field,index in indexes.items()})
             sku=item["sku"]
             key=(sku,item["size"])
             if key in sizes:
@@ -186,6 +244,10 @@ def prepare(conn,user_id, raw,name, photo_zip=b""):
             errors.append({"line":number,"message":str(exc)})
     if not rows and not errors:
         raise InputError("Таблица пуста.")
+    if remember and unique and not errors:
+        conn.execute("""INSERT INTO import_mappings(signature,mapping,updated) VALUES(?,?,?)
+            ON CONFLICT(signature) DO UPDATE SET mapping=excluded.mapping,updated=excluded.updated""",
+            (actual_signature,json.dumps(mapping,ensure_ascii=False),int(time.time())))
     batch=None
     if not errors:
         batch=secrets.token_urlsafe(16)
@@ -193,7 +255,7 @@ def prepare(conn,user_id, raw,name, photo_zip=b""):
         conn.execute("INSERT INTO imports(id,user_id,created,rows,files) VALUES(?,?,?,?,?)",
             (batch,user_id,int(time.time()),json.dumps(rows,ensure_ascii=False),
              json.dumps({key:base64.b64encode(photos[key]).decode() for key in image_names})))
-    return {"batch":batch,"rows":rows,"errors":errors,"products":len(by_sku)}
+    return {"batch":batch,"rows":rows,"errors":errors,"products":len(by_sku),"mapping_saved":remember and unique and not errors}
 
 def publish(conn,user_id,batch):
     conn.execute("BEGIN IMMEDIATE")
@@ -226,17 +288,41 @@ def publish(conn,user_id,batch):
     conn.execute("UPDATE imports SET applied=1,files='{}' WHERE id=?",(batch,))
     return {"published":len(blocks),"already":False}
 
-def template_bytes():
+def workbook_bytes(title,headers,rows):
     document=Workbook()
     sheet=document.active
-    sheet.title="Поставка KiP"
-    sheet.append(list(HEADERS))
-    sheet.append(["KIP-SAMPLE","Куртка Field","outer","Тёмно-синий",12500,"M",4,110,102,"","Пример загрузки"])
-    sheet.append(["KIP-SAMPLE","Куртка Field","outer","Тёмно-синий",12500,"L",3,116,108,"","Пример загрузки"])
+    sheet.title=title
+    sheet.append(headers)
+    for row in rows:sheet.append(row)
     sheet.freeze_panes="A2"
-    sheet.auto_filter.ref="A1:K3"
+    sheet.auto_filter.ref=sheet.dimensions
     for column in sheet.columns:
         sheet.column_dimensions[column[0].column_letter].width=22
     output=io.BytesIO()
     document.save(output)
+    return output.getvalue()
+
+
+def template_bytes():
+    return workbook_bytes("Поставка KiP",HEADERS,[
+        ["KIP-SAMPLE","Куртка Field","outer","Тёмно-синий",12500,"M",4,110,102,"","Пример загрузки"],
+        ["KIP-SAMPLE","Куртка Field","outer","Тёмно-синий",12500,"L",3,116,108,"","Пример загрузки"],
+    ])
+
+
+def example_table_bytes():
+    return workbook_bytes("Тестовая поставка",["Код модели","Товар поставщика","Группа","Оттенок","Цена",
+                                               "Размер","Свободно на складе","Обхват груди","Описание"],[
+        ["KIP-DEMO-JACKET","Тестовая куртка","Куртки","Графитовый",12900,"M",4,109,"Пробная поставка"],
+        ["KIP-DEMO-JACKET","Тестовая куртка","Куртки","Графитовый",12900,"L",2,115,"Пробная поставка"],
+        ["KIP-DEMO-SHIRT","Тестовая рубашка","Рубашки","Песочный",4900,"S",6,102,"Пробная поставка"],
+        ["KIP-DEMO-SHIRT","Тестовая рубашка","Рубашки","Песочный",4900,"M",3,108,"Пробная поставка"],
+    ])
+
+
+def example_photo_bytes(jacket,shirt):
+    output=io.BytesIO()
+    with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as photos:
+        photos.writestr("KIP-DEMO-JACKET.webp",jacket)
+        photos.writestr("KIP-DEMO-SHIRT.webp",shirt)
     return output.getvalue()

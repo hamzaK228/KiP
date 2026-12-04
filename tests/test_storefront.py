@@ -4,12 +4,16 @@ import json
 import tempfile
 import unittest
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from wsgiref.util import setup_testing_defaults
 
+from openpyxl import load_workbook
+
+import intake
 import server
 import store
 from commerce.tryon_budget import QuotaReached, reserve
@@ -102,6 +106,162 @@ class StorefrontTests(unittest.TestCase):
             self.assertEqual(self.request("/api/photo", payload, cookie=buyer)[0], 429)
             generate.assert_called_once()
             self.assertTrue(generate.call_args.kwargs["turbo"])
+
+    def test_staff_request_list_filters_pages_and_finds_old_requests_by_code(self):
+        route = "/api/team/requests"
+        self.assertEqual(self.request(route)[0], 401)
+        self.assertEqual(self.request(route, cookie=self.demo_cookie("buyer"))[0], 403)
+        staff = self.demo_cookie("staff")
+        status, _, body = self.request("/api/look-request", {
+            "request_key": str(uuid.uuid4()),
+            "items": [{"sku": "KIP-STONE", "size": "M"}, {"sku": "KIP-GRAPHITE", "size": "XL"}],
+        })
+        self.assertEqual(status, 200)
+        code = json.loads(body)["code"]
+        with store.database() as conn:
+            conn.execute("UPDATE events SET created=1 WHERE code=?", (code,))
+            for index in range(21):
+                store.record(conn, "request", "KIP-STONE", "M", f"TEST-{index}")
+        first_page = json.loads(self.request(route, cookie=staff)[2])
+        self.assertEqual(len(first_page["requests"]), 20)
+        second_page = json.loads(self.request(route + f"?before={first_page['next']}", cookie=staff)[2])
+        self.assertEqual(len(second_page["requests"]), 2)
+        self.assertIsNone(second_page["next"])
+        request = json.loads(self.request(route + "?code=" + code.lower(), cookie=staff)[2])["requests"][0]
+        self.assertEqual(request["code"], code)
+        self.assertEqual([item["size"] for item in request["items"]], ["M", "XL"])
+        self.assertFalse(request["whatsapp"])
+        self.assertEqual(self.request("/api/request/whatsapp", {"code": code})[0], 200)
+        self.assertEqual(self.request("/api/team/purchase", {"code": code, "skus": ["KIP-STONE"]}, cookie=staff)[0], 200)
+        done = json.loads(self.request(route + "?state=purchased", cookie=staff)[2])["requests"]
+        self.assertEqual([item["code"] for item in done], [code])
+        self.assertTrue(done[0]["whatsapp"])
+        self.assertEqual([item["purchased"] for item in done[0]["items"]], [1, 0])
+        self.assertEqual(json.loads(self.request(route + "?state=open&code=" + code, cookie=staff)[2])["requests"], [])
+        self.assertEqual(self.request(route + "?before=abc", cookie=staff)[0], 400)
+
+    def test_buyer_history_owns_message_and_reads_staff_status(self):
+        history = "/api/account/requests"
+        owner = self.demo_cookie("buyer")
+        staff = self.demo_cookie("staff")
+        status, headers, _ = self.request("/api/register", {
+            "name": "Второй покупатель", "email": "another@example.com", "password": "example-only-password",
+        })
+        self.assertEqual(status, 200)
+        stranger = headers["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.request(history)[0], 401)
+        self.assertEqual(self.request(history, cookie=staff)[0], 403)
+        data = {"request_key": str(uuid.uuid4()), "items": [{"sku": "KIP-GRAPHITE", "size": "XL"}]}
+        status, _, body = self.request("/api/look-request", data, cookie=owner)
+        self.assertEqual(status, 200)
+        look = json.loads(body)
+        self.assertEqual(self.request("/api/look-request", data, cookie=stranger)[0], 409)
+        self.assertEqual(json.loads(self.request("/api/look-request", data, cookie=owner)[2]), look)
+        foreign_data = {**data, "request_key": str(uuid.uuid4())}
+        self.assertEqual(self.request("/api/look-request", foreign_data)[0], 200)
+        self.assertEqual(self.request("/api/look-request", foreign_data, cookie=owner)[0], 409)
+        self.assertEqual(json.loads(self.request(history, cookie=stranger)[2])["requests"], [])
+        editor = "/api/team/request-status"
+        update = {"code": look["code"], "status": "ready"}
+        self.assertEqual(self.request(editor, update, cookie=owner)[0], 403)
+        self.assertEqual(self.request(editor, {**update, "status": "invented"}, cookie=staff)[0], 400)
+        self.assertEqual(self.request(editor, update, cookie=staff)[0], 200)
+        own = json.loads(self.request(history, cookie=owner)[2])["requests"]
+        self.assertEqual(len(own), 1)
+        self.assertEqual(own[0]["text"], look["text"])
+        self.assertEqual(own[0]["code"], look["code"])
+        self.assertEqual(own[0]["status"], "ready")
+        listed = json.loads(self.request("/api/team/requests?state=ready", cookie=staff)[2])["requests"]
+        self.assertEqual([request["code"] for request in listed], [look["code"]])
+        self.assertFalse(listed[0]["purchased"])
+
+    def test_fast_product_saves_all_sizes_atomically(self):
+        staff = self.demo_cookie("staff")
+        sku = "TEST-COTTON"
+        data = {"sku":sku,"name":"Рубашка Cotton","category":"shirt","color":"Белый","price":3500,
+                "variants":[{"size":"M","stock":7,"chest_cm":110},{"size":"L","stock":0,"chest_cm":115}]}
+        route = "/api/team/save"
+        self.assertEqual(self.request(route, data)[0], 401)
+        bad = {**data,"variants":[data["variants"][0],{"size":"L","stock":-1}]}
+        self.assertEqual(self.request(route,bad,cookie=staff)[0], 400)
+        with store.database() as conn:
+            self.assertIsNone(store.find_product(conn,sku))
+        duplicate_variants = {**data,"variants":[data["variants"][0],{**data["variants"][0],"size":"m"}]}
+        self.assertEqual(self.request(route,duplicate_variants,cookie=staff)[0], 400)
+        data["photo"] = base64.b64encode((server.PUBLIC / "media/sample-photo.webp").read_bytes()).decode()
+        status, _, body = self.request(route,data,cookie=staff)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"sku":sku,"sizes":2})
+        self.assertEqual(self.request(route,{**data,"price":10},cookie=staff)[0], 409)
+        with store.database() as conn:
+            saved = store.find_product(conn,sku)
+        self.assertEqual(saved["price"], 3500)
+        self.assertEqual([(v["size"],v["stock"],v["chest"]) for v in saved["variants"]],[('M',7,110),('L',0,115)])
+        self.assertEqual(self.request(saved["photo"])[0], 200)
+
+    def test_upgrade_existing_requests_preserves_guest_history_boundary(self):
+        other_db = self.root / "legacy.sqlite"
+        with patch.object(store,"DB",other_db):
+            with store.database() as conn:
+                conn.execute("CREATE TABLE look_requests(code TEXT PRIMARY KEY,request_key TEXT NOT NULL UNIQUE,text TEXT NOT NULL)")
+                conn.execute("INSERT INTO look_requests VALUES(?,?,?)",("KIP-OLD","old","Original text"))
+            store.initialize(demo=True)
+            store.initialize(demo=True)
+            with store.database() as conn:
+                original = conn.execute("SELECT code,text,buyer_id FROM look_requests").fetchone()
+                self.assertEqual(tuple(original), ("KIP-OLD","Original text",None))
+
+    def test_supplier_mapping_persists_by_headers_and_publishes_with_example_photos(self):
+        staff = self.demo_cookie("staff")
+        columns_route = "/api/team/import-columns"
+        self.assertEqual(self.request("/api/team/example-table")[0], 401)
+        self.assertEqual(self.request(columns_route, {}, cookie=self.demo_cookie("buyer"))[0], 403)
+        _, _, table = self.request("/api/team/example-table", cookie=staff)
+        status, _, photos = self.request("/api/team/example-photos", cookie=staff)
+        self.assertEqual(status, 200)
+        with zipfile.ZipFile(io.BytesIO(photos)) as archive:
+            self.assertEqual(set(archive.namelist()), {"KIP-DEMO-JACKET.webp","KIP-DEMO-SHIRT.webp"})
+
+        encoded = lambda raw: base64.b64encode(raw).decode()
+        payload = {"name":"supplier.xlsx","table":encoded(table)}
+        code, _, body = self.request(columns_route,payload,cookie=staff)
+        self.assertEqual(code, 200)
+        info = json.loads(body)
+        self.assertFalse(info["saved"])
+        self.assertNotIn("sku",info["mapping"])
+        keys = {column["label"]:column["key"] for column in info["columns"]}
+        selections = {"sku":"Код модели","name":"Товар поставщика","category":"Группа","color":"Оттенок","stock":"Свободно на складе"}
+        mapping = {**info["mapping"],**{field:keys[label] for field,label in selections.items()}}
+        preview = {**payload,"signature":info["signature"],"mapping":mapping,"photos":encoded(photos),"remember":True}
+        self.assertEqual(self.request("/api/team/preview",{**preview,"signature":"different"},cookie=staff)[0], 400)
+        self.assertEqual(self.request("/api/team/preview",{**preview,"mapping":{**mapping,"stock":mapping["price"]}},cookie=staff)[0], 400)
+        code, _, body = self.request("/api/team/preview",preview,cookie=staff)
+        self.assertEqual(code, 200)
+        draft = json.loads(body)
+        self.assertTrue(draft["mapping_saved"])
+        self.assertEqual(draft["errors"], [])
+        self.assertEqual(set(row["image"] for row in draft["rows"]),{"kip-demo-jacket.webp","kip-demo-shirt.webp"})
+        with store.database() as conn:
+            self.assertIsNone(store.find_product(conn,"KIP-DEMO-JACKET"))
+        self.assertEqual(self.request("/api/team/publish",{"batch":draft["batch"]},cookie=staff)[0],200)
+        with store.database() as conn:
+            saved = store.find_product(conn,"KIP-DEMO-JACKET")
+        self.assertEqual([(v["size"],v["stock"]) for v in saved["variants"]],[("M",4),("L",2)])
+        self.assertEqual(self.request(saved["photo"])[0],200)
+
+        source = load_workbook(io.BytesIO(table),read_only=True,data_only=True)
+        values = list(source.active.values)
+        source.close()
+        reversed_table = intake.workbook_bytes("Другой порядок",tuple(reversed(values[0])),[tuple(reversed(row)) for row in values[1:]])
+        store.initialize(demo=True)
+        new_payload = {"name":"reordered.xlsx","table":encoded(reversed_table)}
+        other_session = self.demo_cookie("staff")
+        saved_info = json.loads(self.request(columns_route,new_payload,cookie=other_session)[2])
+        self.assertTrue(saved_info["saved"])
+        self.assertEqual(saved_info["signature"],info["signature"])
+        self.assertEqual(saved_info["mapping"],mapping)
+        reordered = json.loads(self.request("/api/team/preview",{**preview,**new_payload},cookie=other_session)[2])
+        self.assertEqual(reordered["rows"],draft["rows"])
 
     def test_monthly_cap_is_atomic_across_threads(self):
         moment = datetime(2026, 12, 1, 6, tzinfo=timezone.utc)

@@ -152,15 +152,40 @@ class Application:
             elif path=="/api/favorites":
                 self.protect(user,"buyer")
                 self.send_json({"skus":[row["sku"] for row in conn.execute("SELECT sku FROM favorites WHERE user_id=?",(user["id"],))]})
+            elif path=="/api/account/requests" and PLAN=="plus":
+                buyer=self.protect(user,"buyer")
+                before=query.get("before",["0"])[0]
+                if not re.fullmatch(r"[0-9]{1,18}",before):
+                    raise Reject(400,"Не удалось открыть эту страницу истории.")
+                self.send_json(store.buyer_requests(conn,buyer["id"],int(before)))
             elif path=="/api/team/metrics":
                 self.protect(user,"staff")
                 days=30 if query.get("days")==["30"] else 7
                 code=query.get("code",[""])[0].strip().upper()[:30] if PLAN=="plus" else ""
                 self.send_json(store.analytics(conn,days,include_looks=PLAN=="plus",request_code=code))
+            elif path=="/api/team/requests" and PLAN=="plus":
+                self.protect(user,"staff")
+                code=query.get("code",[""])[0].strip().upper()[:30]
+                state=query.get("state",["all"])[0]
+                before=query.get("before",["0"])[0]
+                if state not in ("all","open","purchased",*store.REQUEST_STATUSES) or not re.fullmatch(r"[0-9]{1,18}",before):
+                    raise Reject(400,"Проверьте фильтры заявок.")
+                self.send_json(store.team_requests(conn,code,state,int(before)))
             elif path=="/api/team/template":
                 self.protect(user,"staff")
                 self.send_payload(200,intake.template_bytes(),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                   {"Content-Disposition":'attachment; filename="KiP-import-template.xlsx"'})
+            elif path in ("/api/team/example-table","/api/team/example-photos") and DEMO and PLAN=="plus":
+                self.protect(user,"staff")
+                if path.endswith("/example-table"):
+                    self.send_payload(200,intake.example_table_bytes(),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                      {"Content-Disposition":'attachment; filename="KiP-example-supplier.xlsx"'})
+                else:
+                    fallback=PUBLIC/"media"/"sample-photo.webp"
+                    photos=[source.read_bytes() if source.is_file() else fallback.read_bytes()
+                            for source in (PRIVATE_MEDIA/"graphite.webp",PRIVATE_MEDIA/"stone.webp")]
+                    self.send_payload(200,intake.example_photo_bytes(*photos),"application/zip",
+                                      {"Content-Disposition":'attachment; filename="KiP-example-photos.zip"'})
             else:
                 raise Reject(404,"Страница не найдена.")
 
@@ -181,7 +206,9 @@ class Application:
         with store.database() as conn:
             if path=="/api/look-request":
                 self.throttle("request",90,3600)
-                result=self.prepare_look(conn,data)
+                user=store.active_user(conn,self.cookie())
+                buyer_id=user["id"] if user and user["role"]=="buyer" else None
+                result=self.prepare_look(conn,data,buyer_id)
                 conn.commit()
                 self.send_json(result)
                 return
@@ -272,7 +299,7 @@ class Application:
             conn.commit()
             self.send_json(result)
 
-    def prepare_look(self,conn,data):
+    def prepare_look(self,conn,data,buyer_id=None):
         key=data.get("request_key")
         items=data.get("items")
         if not isinstance(key,str) or not re.fullmatch(r"[a-f0-9-]{36}",key):
@@ -283,9 +310,11 @@ class Application:
         if fulfillment not in ("visit","delivery"):
             raise Reject(400,"Выберите примерку или доставку.")
         conn.execute("BEGIN IMMEDIATE")
-        previous=conn.execute("SELECT code,text FROM look_requests WHERE request_key=?",(key,)).fetchone()
+        previous=conn.execute("SELECT code,text,buyer_id FROM look_requests WHERE request_key=?",(key,)).fetchone()
         if previous:
-            return dict(previous)
+            if previous["buyer_id"]!=buyer_id:
+                raise Reject(409,"Заявка уже сохранена в другой сессии. Обновите страницу и подготовьте новое сообщение.")
+            return {"code":previous["code"],"text":previous["text"]}
         products={item["sku"]:item for item in store.products(conn)}
         lines={}
         for entry in items:
@@ -318,36 +347,42 @@ class Application:
             if time_text:
                 message+=f"Удобное время: {time_text}\n"
             message+=f"Код заявки: {code}\nПодтвердите, пожалуйста, наличие и время визита."
-        conn.execute("INSERT INTO look_requests VALUES(?,?,?)",(code,key,message))
+        conn.execute("INSERT INTO look_requests(code,request_key,text,buyer_id) VALUES(?,?,?,?)",(code,key,message,buyer_id))
         conn.executemany("INSERT INTO look_items(code,sku,size) VALUES(?,?,?)",
                          ((code,sku,size) for sku,(_,size) in lines.items()))
         store.record(conn,"request",code=code)
         return {"code":code,"text":message}
 
     def post_team(self,conn,team,path,data):
-        if path=="/api/team/preview":
+        if path=="/api/team/import-columns" and PLAN=="plus":
+            raw=intake.decode(data.get("table"),6*1024*1024)
+            result=intake.inspect_columns(conn,raw,str(data.get("name","")))
+        elif path=="/api/team/preview":
             if data.get("example") is True and DEMO:
                 result=intake.prepare(conn,team["id"],intake.template_bytes(),"example.xlsx")
             else:
                 raw=intake.decode(data.get("table"),6*1024*1024)
                 archive=intake.decode(data["photos"],14*1024*1024) if data.get("photos") else b""
-                result=intake.prepare(conn,team["id"],raw,str(data.get("name","")),archive)
+                mapping=data.get("mapping") if PLAN=="plus" else None
+                result=intake.prepare(conn,team["id"],raw,str(data.get("name","")),archive,
+                                      mapping=mapping,signature=data.get("signature"),
+                                      remember=mapping is not None and data.get("remember") is True)
         elif path=="/api/team/publish":
             result=intake.publish(conn,team["id"],str(data.get("batch",""))[:150])
         elif path=="/api/team/save":
-            row=intake.normalize({**data,"image":""})
-            previous=store.find_product(conn,row["sku"]) or {}
-            update={"sku":row["sku"],"name":row["name"],"category":row["category"],"category_label":store.CATEGORIES[row["category"]],
-                    "color":row["color"],"price":row["price"],"detail":row["description"],"photo":previous.get("photo"),
-                    "source":previous.get("source",""),"featured":previous.get("featured",False),"preview":previous.get("preview",False),
-                    "demo":previous.get("demo",False),"variants":[{k:row[k] for k in ("size","stock","chest","waist")}]}
-            if data.get("photo"):
-                raw=intake.safe_image(intake.decode(data["photo"],intake.MAX_IMAGE))
-                file=hashlib.sha256(raw).hexdigest()+".jpg"
-                conn.execute("INSERT OR IGNORE INTO media VALUES(?,?)",(file,raw))
-                update["photo"]="/uploads/"+file
-            store.put_product(conn,update)
-            result={"sku":row["sku"]}
+            result=self.save_team_product(conn,data)
+        elif path=="/api/team/request-status" and PLAN=="plus":
+            code=str(data.get("code",""))[:30]
+            next_status=data.get("status")
+            if next_status not in store.REQUEST_STATUSES:
+                raise Reject(400,"Выберите статус из списка.")
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT 1 FROM events WHERE kind='request' AND code=?",(code,)).fetchone():
+                raise Reject(404,"Заявка не найдена.")
+            conn.execute("""INSERT INTO request_status(code,status,updated) VALUES(?,?,?)
+                ON CONFLICT(code) DO UPDATE SET status=excluded.status, updated=excluded.updated
+                WHERE request_status.status!=excluded.status""",(code,next_status,int(time.time())))
+            result={"status":next_status}
         elif path=="/api/team/purchase":
             code=str(data.get("code",""))[:30]
             conn.execute("BEGIN IMMEDIATE")
@@ -368,6 +403,36 @@ class Application:
             raise Reject(404,"Страница не найдена.")
         conn.commit()
         self.send_json(result)
+
+    def save_team_product(self,conn,data):
+        bulk="variants" in data and PLAN=="plus"
+        variant_keys=("size","stock","chest_cm","waist_cm")
+        if bulk:
+            raw_variants=data["variants"]
+            if not isinstance(raw_variants,list) or not 1<=len(raw_variants)<=24 or not all(isinstance(variant,dict) for variant in raw_variants):
+                raise Reject(400,"Добавьте от одного до 24 размеров.")
+            shared={key:data.get(key) for key in ("sku","name","category","color","price","description")}
+            rows=[intake.normalize({**shared,**{key:variant.get(key) for key in variant_keys}}) for variant in raw_variants]
+            if len({row["size"] for row in rows})!=len(rows):
+                raise Reject(400,"Каждый размер должен быть указан один раз.")
+        else:
+            rows=[intake.normalize({**data,"image":""})]
+        row=rows[0]
+        photo=intake.safe_image(intake.decode(data["photo"],intake.MAX_IMAGE)) if data.get("photo") else None
+        conn.execute("BEGIN IMMEDIATE")
+        previous=store.find_product(conn,row["sku"]) or {}
+        if bulk and previous:
+            raise Reject(409,"Такой артикул уже есть. Откройте его через список товаров.")
+        update={"sku":row["sku"],"name":row["name"],"category":row["category"],"category_label":store.CATEGORIES[row["category"]],
+                "color":row["color"],"price":row["price"],"detail":row["description"],"photo":previous.get("photo"),
+                "source":previous.get("source",""),"featured":previous.get("featured",False),"preview":previous.get("preview",False),
+                "demo":previous.get("demo",False),"variants":[{key:variant[key] for key in ("size","stock","chest","waist")} for variant in rows]}
+        if photo:
+            name=hashlib.sha256(photo).hexdigest()+".jpg"
+            conn.execute("INSERT OR IGNORE INTO media VALUES(?,?)",(name,photo))
+            update["photo"]="/uploads/"+name
+        store.put_product(conn,update)
+        return {"sku":row["sku"],"sizes":len(rows)}
 
     def try_photo(self,data):
         key=os.getenv(ai.PHOTO_KEY)

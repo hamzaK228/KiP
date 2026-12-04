@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent
 DB = ROOT / "data" / "kip.sqlite"
 AUTH_DAYS = 7
 CATEGORIES = {"outer": "Куртки", "knit": "Трикотаж", "shirt": "Рубашки", "outfit": "Комплекты", "trousers": "Брюки"}
+REQUEST_STATUSES = ("prepared", "working", "ready", "closed", "cancelled")
+REQUEST_PAGE_SIZE = 20
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
@@ -34,6 +36,7 @@ CREATE TABLE IF NOT EXISTS events (
     sku TEXT REFERENCES products(sku), size TEXT, code TEXT
 );
 CREATE INDEX IF NOT EXISTS event_period ON events(created,kind);
+CREATE INDEX IF NOT EXISTS request_code ON events(code) WHERE kind='request';
 CREATE TABLE IF NOT EXISTS tryon_usage (
     id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, created INTEGER NOT NULL,
     period TEXT NOT NULL, cost_milliusd INTEGER NOT NULL CHECK(cost_milliusd > 0)
@@ -41,7 +44,13 @@ CREATE TABLE IF NOT EXISTS tryon_usage (
 CREATE INDEX IF NOT EXISTS tryon_period ON tryon_usage(period);
 CREATE INDEX IF NOT EXISTS tryon_account ON tryon_usage(user_id,created);
 CREATE TABLE IF NOT EXISTS look_requests (
-    code TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE, text TEXT NOT NULL
+    code TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE, text TEXT NOT NULL,
+    buyer_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS request_status (
+    code TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK(status IN ('prepared','working','ready','closed','cancelled')),
+    updated INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS look_items (
     code TEXT NOT NULL REFERENCES look_requests(code), sku TEXT NOT NULL REFERENCES products(sku),
@@ -50,6 +59,9 @@ CREATE TABLE IF NOT EXISTS look_items (
 CREATE TABLE IF NOT EXISTS imports (
     id TEXT PRIMARY KEY, user_id INTEGER REFERENCES users(id), created INTEGER NOT NULL,
     rows TEXT NOT NULL, files TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS import_mappings (
+    signature TEXT PRIMARY KEY, mapping TEXT NOT NULL, updated INTEGER NOT NULL
 );
 """
 
@@ -163,11 +175,72 @@ def analytics(conn,days,include_looks=False,request_code=""):
                 "SELECT sku,size,purchased FROM look_items WHERE code=? ORDER BY rowid",(event["code"],))]
     return {"totals":totals,"products":ranked[:10],"recent":recent}
 
+def team_requests(conn, code, state, before):
+    rows = conn.execute("""
+        WITH requests AS (
+            SELECT e.id,e.code,e.created,e.sku,e.size,
+                COALESCE(s.status,'prepared') AS status,
+                COALESCE(s.updated,e.created) AS status_updated,
+                EXISTS(SELECT 1 FROM events p WHERE p.kind='purchase' AND p.code=e.code) AS purchased,
+                EXISTS(SELECT 1 FROM events w WHERE w.kind='whatsapp' AND w.code=e.code) AS whatsapp
+            FROM events e LEFT JOIN request_status s ON s.code=e.code
+            WHERE e.kind='request' AND e.code IS NOT NULL AND (:code='' OR e.code=:code) AND (:before=0 OR e.id<:before)
+        )
+        SELECT * FROM requests
+        WHERE :state='all' OR status=:state OR (:state='purchased' AND purchased=1) OR (:state='open' AND purchased=0)
+        ORDER BY id DESC LIMIT :limit
+    """,
+        {"code":code,"before":before,"state":state,"limit":REQUEST_PAGE_SIZE+1})
+    return request_page(conn,rows)
+
+
+def buyer_requests(conn, buyer_id, before):
+    rows = conn.execute("""
+        SELECT e.id,e.code,e.created,e.sku,e.size,r.text,
+            COALESCE(s.status,'prepared') AS status, COALESCE(s.updated,e.created) AS status_updated
+        FROM look_requests r JOIN events e ON e.code=r.code AND e.kind='request'
+        LEFT JOIN request_status s ON s.code=r.code
+        WHERE r.buyer_id=? AND (?=0 OR e.id<?) ORDER BY e.id DESC LIMIT ?
+    """,(buyer_id,before,before,REQUEST_PAGE_SIZE+1))
+    return request_page(conn,rows)
+
+
+def request_page(conn, rows):
+    rows = [dict(row) for row in rows]
+    page = rows[:REQUEST_PAGE_SIZE]
+    next_before = page[-1]["id"] if len(rows)>REQUEST_PAGE_SIZE else None
+    if not page:
+        return {"requests":[],"next":None}
+
+    by_code = {row["code"]:[] for row in page}
+    placeholders = ",".join("?" for _ in by_code)
+    for item in conn.execute(f"""SELECT i.code,i.sku,i.size,i.purchased,p.info
+        FROM look_items i JOIN products p ON p.sku=i.sku WHERE i.code IN ({placeholders}) ORDER BY i.rowid""",
+        tuple(by_code)):
+        by_code[item["code"]].append({"sku":item["sku"],"size":item["size"],"purchased":item["purchased"],
+                                      "name":json.loads(item["info"])["name"]})
+    for request in page:
+        items = by_code[request["code"]]
+        sku = request.pop("sku")
+        requested_size = request.pop("size")
+        if not items and sku:
+            item = conn.execute("SELECT info FROM products WHERE sku=?",(sku,)).fetchone()
+            items.append({"sku":sku,"size":requested_size,"purchased":request.get("purchased",0),
+                          "name":json.loads(item["info"])["name"] if item else sku})
+        request["items"] = items
+    return {"requests":page,"next":next_before}
+
+
 def initialize(demo=False, staff_email=None, staff_password=None):
     DB.parent.mkdir(exist_ok=True)
     with database() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(look_requests)")}
+        if "buyer_id" not in columns:
+            conn.execute("ALTER TABLE look_requests ADD COLUMN buyer_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
+        conn.execute("CREATE INDEX IF NOT EXISTS look_requests_buyer ON look_requests(buyer_id)")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_purchase_per_request ON events(code) WHERE kind='purchase'")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_whatsapp_per_request ON events(code) WHERE kind='whatsapp'")
         if not conn.execute("SELECT 1 FROM products").fetchone() and demo:

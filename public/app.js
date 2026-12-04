@@ -20,7 +20,10 @@ const sampleTones = {'KIP-GRAPHITE':'graphite','KIP-STONE':'stone','KIP-TOBACCO'
 const categoryCovers = {outer:'KIP-GRAPHITE',shirt:'KIP-STONE',knit:'KIP-HERITAGE',outfit:'KIP-TOBACCO'};
 const occasions = [['casual','На каждый день'],['office','На работу'],['event','На событие']];
 const events = {view:'Карточка открыта',try:'Онлайн-примерка',request:'Заявка подготовлена',whatsapp:'Переход в WhatsApp',purchase:'Покупка подтверждена'};
-let session, catalog, activeRequest;
+const requestStatuses=[['prepared','Подготовлена'],['working','В работе'],['ready','Вещи готовы'],['closed','Завершена'],['cancelled','Отменена']];
+const requestStatusLabel=value=>requestStatuses.find(([key])=>key===value)?.[1]||requestStatuses[0][1];
+const whatsappUrl=text=>'https://wa.me/996705020099?text='+param(text);
+let session, catalog, activeRequest, refreshBuyerRequests;
 const product = sku => catalog.find(item=>item.sku===sku);
 const availableSizes = item => item.variants.filter(variant=>variant.stock>0).map(variant=>variant.size);
 const categoryUrl = key => '/catalog?category='+param(key);
@@ -86,13 +89,13 @@ function photo(item,className='') {
   return item.photo ? `<img src="${safe(item.photo)}" alt="${safe(item.name)}" class="${className}" loading="lazy" width="480" height="640">`
     : '<span class="empty-photo">Фото ещё не добавлено</span>';
 }
-function card(item) {
+function card(item,actions='') {
   const sizes=canUsePlus()?availableSizes(item):null;
   return `<article class="item">
     <a class="item-photo" href="${productUrl(item)}" aria-label="Открыть ${safe(item.name)}">${photo(item)}${canUsePlus()?'<span class="item-photo-action" aria-hidden="true">↗</span>':''}</a>
     <div class="item-info"><h3><a href="${productUrl(item)}">${safe(item.name)}</a></h3>
     <span>${money.format(item.price)} сом</span><span class="item-meta">${safe(item.category_label)} · ${safe(item.color)}</span>
-    ${sizes?`<p class="item-availability">${sizes.length?`В наличии · ${safe(sizes.slice(0,5).join(' / '))}${sizes.length>5?` +${sizes.length-5}`:''}`:'Нет в наличии'}</p>`:''}</div></article>`;
+    ${sizes?`<p class="item-availability">${sizes.length?`В наличии · ${safe(sizes.slice(0,5).join(' / '))}${sizes.length>5?` +${sizes.length-5}`:''}`:'Нет в наличии'}</p>`:''}</div>${actions}</article>`;
 }
 function headline(title,description='',eyebrow='') {
   return `<header class="page-head">${eyebrow?`<p class="pretitle">${eyebrow}</p>`:''}
@@ -183,7 +186,7 @@ function premiumChapters() {
   </section>`:''}
   ${featured.length?`<section id="in-stock" class="edition-stock" aria-labelledby="stock-title"><div class="section shell edition-shop">
     <header class="section-head"><div data-chapter-reveal><h2 id="stock-title">В наличии</h2>${session.demo?'<p class="quiet small">Демонстрационные цены и остатки</p>':''}</div><a href="/catalog?available=1" class="simple">Все вещи в наличии <span aria-hidden="true">↗</span></a></header>
-    <div class="feature-grid" data-chapter-photos>${featured.map(card).join('')}</div>
+    <div class="feature-grid" data-chapter-photos>${featured.map(item=>card(item)).join('')}</div>
   </div></section>`:''}
   ${firstLook?`<section class="story-lookbook" id="lookbook" aria-labelledby="lookbook-title" data-lookbook-tone="${firstLook.tone}">
     <div class="shell lookbook-layout">
@@ -353,7 +356,7 @@ function home() {
   <section class="storyline"><div class="shell"><a href="/catalog?category=outer">Куртки</a><a href="/catalog?category=shirt">Рубашки</a><a href="/catalog?category=knit">Трикотаж</a><a href="/catalog?category=outfit">Готовые комплекты</a></div></section>
   <section class="section shell" data-reveal>
     <div class="section-head"><div><p class="pretitle">Из коллекции</p><h2>Вещи с характером</h2></div><a href="/catalog" class="simple">Весь каталог ↗</a></div>
-    <div class="feature-grid">${featured.map(card).join('')}</div>
+    <div class="feature-grid">${featured.map(item=>card(item)).join('')}</div>
   </section>
   ${canUsePlus()?`<section class="section promo"><div class="shell" data-reveal>
     <div class="promo-photo"><img src="/media/try-graphite.webp" alt="Пример виртуальной примерки тёмной куртки на демонстрационной модели" width="510" height="1020" loading="lazy"></div>
@@ -414,7 +417,7 @@ function catalogPage() {
       &&[p.name,p.sku,p.color].join(' ').toLowerCase().includes(text));
     if(by('catalog-sort').value==='price') hits.sort((a,b)=>a.price-b.price);
     if(by('catalog-sort').value==='price-desc') hits.sort((a,b)=>b.price-a.price);
-    by('product-grid').innerHTML=hits.map(card).join('');
+    by('product-grid').innerHTML=hits.map(item=>card(item)).join('');
     by('product-count').textContent=quantity(hits.length,'модель','модели','моделей')+(session.demo?' · демонстрационные цены и остатки':'');
     by('catalog-empty').hidden=!!hits.length;
   }
@@ -474,7 +477,7 @@ async function productPage() {
         <p class="inline-status" id="favorite-status" role="status"></p>
         ${item.source?`<a class="simple small" href="${safe(item.source)}" target="_blank" rel="noopener">Исходное фото KiP ↗</a>`:''}
       </div></div>
-    ${related.length?`<section class="detail-related" aria-labelledby="related-title"><header class="section-head"><h2 id="related-title">Ещё из коллекции</h2><a class="simple" href="/catalog">Весь каталог <span aria-hidden="true">↗</span></a></header><div class="products">${related.map(card).join('')}</div></section>`:''}
+    ${related.length?`<section class="detail-related" aria-labelledby="related-title"><header class="section-head"><h2 id="related-title">Ещё из коллекции</h2><a class="simple" href="/catalog">Весь каталог <span aria-hidden="true">↗</span></a></header><div class="products">${related.map(item=>card(item)).join('')}</div></section>`:''}
     </section>`,item.name);
   by('detail-request').addEventListener('click',()=>openRequest(item,by('detail-size').value));
   const favor=by('favorite');
@@ -661,7 +664,7 @@ function stylistPage() {
       <h2>${result.items.length?'Для вашего повода':'Пока ничего не подобрали'}</h2>
         <p class="quiet">${safe(result.reason)}</p>
       ${total?`<p class="stylist-total">Всего ${money.format(total)} сом</p>`:''}
-      ${result.items.length?`<button class="button solid" type="button" id="stylist-request">Собрать подборку к примерке <span aria-hidden="true">↗</span></button><div class="products">${result.items.map(card).join('')}</div>`:'<a class="simple" href="/catalog">Открыть весь каталог ↗</a>'}`;
+      ${result.items.length?`<button class="button solid" type="button" id="stylist-request">Собрать подборку к примерке <span aria-hidden="true">↗</span></button><div class="products">${result.items.map(item=>card(item)).join('')}</div>`:'<a class="simple" href="/catalog">Открыть весь каталог ↗</a>'}`;
       by('stylist-request')?.addEventListener('click',()=>openLook(result.items.map(item=>({sku:item.sku,size:requested.size||''}))));
       status(by('style-status'),result.mode==='ai'?'Подборка готова.': 'Подборка рассчитана по каталогу.');
     });
@@ -734,17 +737,135 @@ async function accountPage() {
   if(session.user.role==='staff') {location.replace('/team');return;}
   const favorites=await api('/favorites');
   const saved=catalog.filter(item=>favorites.skus.includes(item.sku));
-  layout(`<section class="shell section wardrobe-page">${headline('Ваш гардероб',saved.length?quantity(saved.length,'сохранённая вещь','сохранённые вещи','сохранённых вещей'):'',safe(session.user.name))}
-    <div class="wardrobe-tools"><a href="/catalog" class="simple">Вернуться в коллекцию ↗</a><button type="button" data-logout class="simple">Выйти</button></div>
-    ${saved.length?`<div class="products">${saved.map(card).join('')}</div>`:canUsePlus()?`<div class="wardrobe-empty"><div><h2>Соберите свой гардероб</h2><p>Откройте понравившуюся вещь и нажмите «Сохранить в гардероб».</p><a class="button solid" href="/catalog">Открыть коллекцию <span aria-hidden="true">↗</span></a></div><figure><img src="/media/cocoa.webp" alt="" width="484" height="640"></figure></div>`:'<p class="panel-empty">Пока пусто. Откройте вещь в каталоге и сохраните её здесь.</p>'}</section>`,'Гардероб');
+  if(!canUsePlus()){
+    layout(`<section class="shell section wardrobe-page">${headline('Ваш гардероб',saved.length?quantity(saved.length,'сохранённая вещь','сохранённые вещи','сохранённых вещей'):'',safe(session.user.name))}
+      <div class="wardrobe-tools"><a href="/catalog" class="simple">Вернуться в коллекцию ↗</a><button type="button" data-logout class="simple">Выйти</button></div>
+      ${saved.length?`<div class="products">${saved.map(item=>card(item)).join('')}</div>`:'<p class="panel-empty">Пока пусто. Откройте вещь в каталоге и сохраните её здесь.</p>'}</section>`,'Гардероб');
+    return;
+  }
+  layout(`<section class="shell section wardrobe-page wardrobe-plus">
+    <header class="page-head wardrobe-heading"><div><p class="pretitle">${safe(session.user.name)}</p><h1>Ваш гардероб</h1></div>
+      <div><a class="simple" href="#buyer-history">История заявок</a><a class="button" href="/catalog" id="wardrobe-collection">Открыть каталог</a><button class="simple" type="button" data-logout>Выйти</button></div>
+    </header>
+    <div class="wardrobe-layout">
+      <section class="wardrobe-fitting" aria-labelledby="wardrobe-fitting-title"><header><h2 id="wardrobe-fitting-title">К примерке</h2><span id="wardrobe-look-count"></span></header>
+        <div id="wardrobe-look"></div><button class="button solid" id="wardrobe-request" type="button" aria-haspopup="dialog" hidden>Продолжить к заявке <span aria-hidden="true">↗</span></button>
+      </section>
+      <section class="wardrobe-saved" aria-labelledby="wardrobe-saved-title"><header><h2 id="wardrobe-saved-title">Сохранённые вещи</h2><span id="wardrobe-saved-count"></span></header>
+        <p class="inline-status" id="wardrobe-status" role="status" tabindex="-1"></p><div id="wardrobe-saved-items"></div>
+      </section>
+    </div>
+    <section class="buyer-history" id="buyer-history" aria-labelledby="buyer-history-title">
+      <header class="section-head"><h2 id="buyer-history-title">История заявок</h2><button class="simple" type="button" id="buyer-history-refresh">Обновить</button></header>
+      <p class="inline-status" role="status" id="buyer-history-note"></p><div id="buyer-history-list" class="buyer-history-list"></div>
+      <button class="button" id="buyer-history-more" type="button" hidden>Показать ещё</button>
+    </section>
+    </section>`,'Гардероб');
+  function renderSaved(){
+    by('wardrobe-saved-count').textContent=String(saved.length);
+    by('wardrobe-saved-items').innerHTML=saved.length?`<div class="products">${saved.map(item=>card(item,`<div class="wardrobe-actions"><button class="button" type="button" data-wardrobe-add="${safe(item.sku)}" aria-label="Добавить к примерке: ${safe(item.name)}">К примерке</button><button class="simple" type="button" data-wardrobe-remove="${safe(item.sku)}" aria-label="Убрать из сохранённых: ${safe(item.name)}">Убрать</button></div>`)).join('')}</div>`:
+      `<div class="wardrobe-welcome"><p>Здесь появятся вещи, которые вы сохраните в каталоге.</p><a class="simple" href="/catalog">Найти одежду <span aria-hidden="true">↗</span></a></div>`;
+  }
+  by('wardrobe-saved-items').addEventListener('click',e=>{
+    const add=e.target.closest('[data-wardrobe-add]');
+    if(add){openLook([{sku:add.dataset.wardrobeAdd,size:''}]);return;}
+    const remove=e.target.closest('[data-wardrobe-remove]');
+    if(!remove)return;
+    busy(remove,by('wardrobe-status'),'Обновляем гардероб…',async()=>{
+      const sku=remove.dataset.wardrobeRemove;
+      await api('/favorites',{sku,enabled:false});
+      const index=saved.findIndex(item=>item.sku===sku);
+      if(index!==-1)saved.splice(index,1);
+      renderSaved();
+      status(by('wardrobe-status'),'Вещь убрана из сохранённых.');
+      (by('wardrobe-saved-items').querySelectorAll('[data-wardrobe-remove]')[index]||by('wardrobe-status')).focus();
+    });
+  });
+  by('wardrobe-request').addEventListener('click',()=>openLook());
+  renderSaved();
+  renderWardrobeLook();
+  mountBuyerHistory();
+  if(location.hash==='#buyer-history')requestAnimationFrame(()=>by('buyer-history').scrollIntoView({behavior:'instant'}));
+}
+
+function mountBuyerHistory(){
+  const list=by('buyer-history-list');
+  const note=by('buyer-history-note');
+  const more=by('buyer-history-more');
+  const refresh=by('buyer-history-refresh');
+  let cursor=null, latest=0;
+  async function load(append=false){
+    const call=++latest;
+    refresh.disabled=more.disabled=true;
+    status(note,'Обновляем историю…');
+    try {
+      const history=await api('/account/requests'+(append&&cursor?'?before='+param(cursor):''));
+      if(call!==latest)return;
+      const cards=history.requests.map(request=>`<article class="buyer-history-card">
+        <header><div><h3>${safe(request.code)}</h3><p class="quiet small">${dateTime.format(request.created*1000)}</p>${request.status_updated>request.created?`<p class="quiet small">Статус обновлён ${dateTime.format(request.status_updated*1000)}</p>`:''}</div>
+          <span class="request-state" data-request-state="${safe(request.status)}">${requestStatusLabel(request.status)}</span></header>
+        <ul>${request.items.map(item=>`<li><span>${safe(item.name)}</span><span class="quiet">${item.size?'Размер '+safe(item.size):'Размер уточняется'}</span></li>`).join('')}</ul>
+        <a class="button" href="${safe(whatsappUrl(request.text))}" data-history-whatsapp="${safe(request.code)}" target="_blank" rel="noopener">Открыть в WhatsApp <span aria-hidden="true">↗</span></a>
+      </article>`).join('');
+      if(append)list.insertAdjacentHTML('beforeend',cards);
+      else list.innerHTML=cards||'<p class="wardrobe-welcome">Здесь появятся заявки, которые вы подготовите из этого аккаунта.</p>';
+      cursor=history.next;
+      more.hidden=!cursor;
+      status(note,'');
+    } catch(error){if(call===latest)status(note,error.message+' Нажмите «Обновить», чтобы повторить.',true);}
+    finally{if(call===latest)refresh.disabled=more.disabled=false;}
+  }
+  list.addEventListener('click',event=>{
+    const link=event.target.closest('[data-history-whatsapp]');
+    if(link)trackWhatsApp(link.dataset.historyWhatsapp);
+  });
+  refreshBuyerRequests=()=>load();
+  refresh.addEventListener('click',refreshBuyerRequests);
+  more.addEventListener('click',()=>load(true));
+  addEventListener('focus',refreshBuyerRequests);
+  load();
+}
+
+function renderWardrobeLook(){
+  const list=by('wardrobe-look');
+  if(!list)return;
+  by('wardrobe-look-count').textContent=String(lookDraft.length);
+  by('wardrobe-request').hidden=!lookDraft.length;
+  list.innerHTML=lookDraft.length?lookDraft.map(({sku,size},index)=>{
+    const item=product(sku);
+    const choices=availableSizes(item);
+    const stale=size&&!choices.includes(size);
+    return `<article class="wardrobe-look-line">
+      <a class="wardrobe-thumb" href="${productUrl(item)}" aria-label="Открыть ${safe(item.name)}">${item.photo?`<img src="${safe(item.photo)}" alt="" width="48" height="58">`:''}</a>
+      <div class="wardrobe-look-body"><a href="${productUrl(item)}"><strong>${safe(item.name)}</strong></a>
+        <label class="field">Размер<select data-wardrobe-size="${index}" aria-label="Размер для ${safe(item.name)}">${options([['','Уточню'],...choices.map(value=>[value,value])],size)}${stale?`<option value="${safe(size)}" selected disabled>${safe(size)} · закончился</option>`:''}</select></label>
+        <button class="simple" type="button" data-wardrobe-drop="${index}" aria-label="Убрать из примерки: ${safe(item.name)}">Убрать</button>
+      </div></article>`;
+  }).join(''):'<p class="quiet">Добавьте вещи, чтобы подготовить одну заявку на примерку или доставку.</p>';
+  list.querySelectorAll('[data-wardrobe-size]').forEach(select=>select.addEventListener('change',()=>{
+    const index=Number(select.dataset.wardrobeSize);
+    lookDraft[index].size=select.value;
+    saveLookDraft();
+    renderLookDraft();
+    list.querySelectorAll('[data-wardrobe-size]')[index]?.focus();
+  }));
+  list.querySelectorAll('[data-wardrobe-drop]').forEach(button=>button.addEventListener('click',()=>{
+    const index=Number(button.dataset.wardrobeDrop);
+    lookDraft.splice(index,1);
+    saveLookDraft();
+    renderLookDraft();
+    (list.querySelectorAll('[data-wardrobe-drop]')[index]||list.querySelector('[data-wardrobe-drop]')||by('wardrobe-collection')).focus();
+  }));
 }
 
 function teamPage() {
   if(session.user?.role!=='staff'){location.replace('/login?mode=staff');return;}
-  const menu=[['overview','Показатели'],['products','Товары'],['import','Импорт поставки']];
-  const current=menu.some(([key])=>key===query.get('view'))?query.get('view'):'overview';
-  const heading={overview:'Спрос в магазине',products:'Каталог магазина',import:'Импорт поставки'}[current];
-  layout(`<section class="team-shell">
+  const plus=canUsePlus();
+  const menu=plus?[['requests','Заявки'],['products','Товары'],['import','Поставки'],['overview','Показатели']]:
+    [['overview','Показатели'],['products','Товары'],['import','Импорт поставки']];
+  const current=menu.some(([key])=>key===query.get('view'))?query.get('view'):(plus?'requests':'overview');
+  const heading={requests:'Заявки',overview:'Спрос в магазине',products:plus?'Товары и остатки':'Каталог магазина',import:'Импорт поставки'}[current];
+  layout(`<section class="team-shell${plus?' team-shell-plus':''}">
     <nav class="team-nav" aria-label="Кабинет магазина">
       <img src="/media/kip-logo-light.png" alt="KiP" width="91" height="26"><p>Управление магазином</p>
       ${menu.map(([key,label])=>`<a href="/team?view=${key}"${current===key?' aria-current="page"':''}>${label}</a>`).join('')}
@@ -752,15 +873,139 @@ function teamPage() {
     </nav>
     <div class="team-content">
       <header class="team-head"><div><p class="pretitle">${session.demo?'Кабинет KiP · локальное демо':'Кабинет KiP'}</p><h1>${heading}</h1>
-        <p class="quiet">${({overview:'Карточки, примерки, заявки и покупки, подтверждённые командой.',products:'Редактирование цены, размеров и остатков по артикулу.',import:'Таблица → проверка строк → публикация.'})[current]}</p></div>
-        ${current!=='import'?'<a class="button solid" href="/team?view=import">Импортировать поставку ↗</a>':''}
+        <p class="quiet">${({requests:'Найдите заявку по коду из WhatsApp и отметьте купленные вещи.',overview:'Карточки, примерки, заявки и покупки, подтверждённые командой.',products:'Редактирование цены, размеров и остатков по артикулу.',import:'Таблица → проверка строк → публикация.'})[current]}</p></div>
+        ${['overview','products'].includes(current)?'<a class="button solid" href="/team?view=import">Импортировать поставку ↗</a>':''}
       </header>
       <div id="workspace"></div>
     </div>
   </section>`,heading);
+  if(current==='requests') teamRequests();
   if(current==='overview') metrics();
   if(current==='products') manual();
   if(current==='import') intakePage();
+}
+
+function teamRequests(){
+  const states=[['all','Все заявки'],...requestStatuses];
+  const stateFromUrl=query.get('state');
+  let state=states.some(([key])=>key===stateFromUrl)?stateFromUrl:'all';
+  let code=(query.get('code')||'').trim().toUpperCase().slice(0,30);
+  by('workspace').innerHTML=`<form class="team-request-tools" id="team-request-filter">
+    <label class="field">Код заявки<input name="code" type="search" autocomplete="off" placeholder="KIP-…" maxlength="30" value="${safe(code)}"></label>
+    <button class="button solid" type="submit">Найти заявку</button>
+    <label class="field">Статус<select name="state">${options(states,state)}</select></label>
+    <button class="simple" id="team-request-reset" type="button">Сбросить</button></form>
+    <p class="inline-status" id="team-request-status" role="status" tabindex="-1"></p>
+    <div class="team-request-list" id="team-request-list"></div>
+    <button class="button" id="team-request-next" type="button" hidden>Показать ещё</button>`;
+  const form=by('team-request-filter');
+  const list=by('team-request-list');
+  const feedback=by('team-request-status');
+  const more=by('team-request-next');
+  let next=null,latest=0;
+
+  function requestCard(request){
+    const purchased=request.items.filter(item=>item.purchased).length;
+    const stamp=dateTime.format(request.created*1000);
+    const id='team-request-'+request.id;
+    const label=request.purchased?`Куплено ${purchased} из ${request.items.length}`:request.whatsapp?'Открывали WhatsApp':'Сообщение подготовлено';
+    const items=request.items.map(item=>{
+      const copy=`<span class="team-request-item-copy"><strong>${safe(item.name)}</strong><span>${item.size?'Размер '+safe(item.size):'Размер уточнит покупатель'}</span></span>`;
+      return request.purchased?`<li class="team-request-item">${copy}<span class="request-item-status">${item.purchased?'Куплено':'Без отметки'}</span></li>`:
+        `<li><label class="team-request-item"><input type="checkbox" name="sku" value="${safe(item.sku)}">${copy}</label></li>`;
+    }).join('');
+    return `<article class="team-request" id="${id}">
+      <header><div><h2 tabindex="-1" data-request-heading="${safe(request.code)}">${safe(request.code)}</h2><p class="quiet small">${stamp}</p></div>
+        <div class="team-request-badges"><span class="request-state" data-request-state="${safe(request.status)}">${requestStatusLabel(request.status)}</span>
+        <span class="quiet small">${label}</span></div></header>
+      <form class="team-status-form" data-team-status="${safe(request.code)}">
+        <label class="field">Статус заявки<select name="status" data-current="${safe(request.status)}">${options(requestStatuses,request.status)}</select></label>
+        <button class="button" type="submit" disabled>Сохранить статус</button><p class="inline-status" role="status"></p>
+      </form>
+      ${request.purchased?`<ul class="team-request-items">${items}</ul>`:`<form data-request-receipt="${safe(request.code)}">
+        <fieldset><legend>Какие вещи купили?</legend><ul class="team-request-items">${items}</ul></fieldset>
+        <div class="team-request-submit"><button class="button" type="submit">Отметить покупку</button><p class="inline-status" role="status"></p></div>
+      </form>`}</article>`;
+  }
+
+  async function load({append=false,confirmed='',feedbackText=''}={}){
+    const call=++latest;
+    more.disabled=true;
+    if(!append)list.replaceChildren();
+    status(feedback,'Загружаем заявки…');
+    const filters=new URLSearchParams({state,code});
+    if(append&&next)filters.set('before',next);
+    try {
+      const data=await api('/team/requests?'+filters);
+      if(call!==latest)return;
+      const newCards=data.requests.map(requestCard).join('');
+      if(append)list.insertAdjacentHTML('beforeend',newCards);
+      else list.innerHTML=newCards||`<section class="team-request-empty"><h2>${code?'Заявка не найдена':state==='all'?'Заявок пока нет':'Заявок с таким статусом нет'}</h2><p>${code?'Проверьте код из сообщения WhatsApp.':state==='all'?'Здесь появятся заявки, которые покупатели подготовят на сайте.':'Выберите «Все заявки», чтобы посмотреть полный список.'}</p></section>`;
+      next=data.next;
+      more.hidden=!next;
+      status(feedback,feedbackText||(confirmed?'Покупка отмечена.':append?`Загружено: ${data.requests.length}.`:''));
+      if(confirmed){
+        const heading=[...list.querySelectorAll('[data-request-heading]')].find(node=>node.dataset.requestHeading===confirmed);
+        (heading||feedback).focus();
+      }
+    } catch(error) {
+      if(call===latest){status(feedback,(confirmed?'Изменение сохранено. ':'')+error.message+' Нажмите «Найти заявку», чтобы повторить.',true);if(!append)more.hidden=true;}
+    } finally {if(call===latest)more.disabled=false;}
+  }
+  function applyFilters(){
+    const url=new URL(location.href);
+    url.searchParams.set('view','requests');
+    if(code)url.searchParams.set('code',code);else url.searchParams.delete('code');
+    if(state!=='all')url.searchParams.set('state',state);else url.searchParams.delete('state');
+    history.replaceState(null,'',url);
+    load();
+  }
+  form.addEventListener('submit',e=>{
+    e.preventDefault();
+    code=form.elements.code.value.trim().toUpperCase();
+    form.elements.code.value=code;
+    if(code)state=form.elements.state.value='all';
+    applyFilters();
+  });
+  form.elements.state.addEventListener('change',()=>{state=form.elements.state.value;applyFilters();});
+  by('team-request-reset').addEventListener('click',()=>{
+    code=form.elements.code.value='';
+    state=form.elements.state.value='all';
+    applyFilters();
+    form.elements.code.focus();
+  });
+  more.addEventListener('click',()=>load({append:true}));
+  list.addEventListener('change',e=>{
+    const editor=e.target.closest('form');
+    const message=editor?.querySelector('[data-error="true"]');
+    if(message)status(message,'');
+    if(editor?.matches('[data-team-status]'))editor.querySelector('button').disabled=e.target.value===e.target.dataset.current;
+  });
+  list.addEventListener('submit',e=>{
+    e.preventDefault();
+    const receipt=e.target;
+    const message=receipt.querySelector('[role="status"]');
+    if(receipt.matches('[data-team-status]')){
+      const code=receipt.dataset.teamStatus;
+      const field=receipt.elements.status;
+      const value=field.value;
+      busy(e.submitter,message,'Сохраняем статус…',async()=>{
+        field.disabled=true;
+        try {
+          await api('/team/request-status',{code,status:value});
+          await load({confirmed:code,feedbackText:'Статус заявки обновлён.'});
+        } finally {field.disabled=false;}
+      });
+      return;
+    }
+    const skus=new FormData(receipt).getAll('sku');
+    if(!skus.length){status(message,'Отметьте купленные вещи.',true);return;}
+    busy(e.submitter,message,'Сохраняем…',async()=>{
+      await api('/team/purchase',{code:receipt.dataset.requestReceipt,skus});
+      await load({confirmed:receipt.dataset.requestReceipt});
+    });
+  });
+  load();
 }
 
 function metrics() {
@@ -850,7 +1095,8 @@ function metrics() {
 function manual(){
   by('workspace').innerHTML=`<div class="admin-grid">
     <section class="team-panel"><div class="section-head"><h2>Товары и размеры</h2><button id="new-product" type="button" class="button">Добавить товар</button></div>
-     <div class="table-wrap"><table><thead><tr><th>Артикул / модель</th><th>Категория</th><th class="num">Цена</th><th>В наличии</th><th>Правка</th></tr></thead>
+     ${canUsePlus()?'<label class="field staff-product-search">Поиск товара<input type="search" id="staff-product-search" placeholder="Название или артикул" maxlength="120"></label><p class="quiet small staff-product-count" id="staff-product-count" role="status"></p>':''}
+     <div class="table-wrap"><table class="staff-product-table"><thead><tr><th>Артикул / модель</th><th>Категория</th><th class="num">Цена</th><th>В наличии</th><th>Правка</th></tr></thead>
        <tbody id="admin-items"></tbody></table></div></section>
     <section class="team-panel admin-form" id="manual-panel" hidden><h2 id="manual-heading">Карточка товара</h2>
       <form id="manual-form" class="flow">
@@ -870,8 +1116,11 @@ function manual(){
   const selected=by('variant-chooser');
   let selectedItem=null;
   function rows(){
-    by('admin-items').innerHTML=catalog.map(item=>`<tr><td><strong>${safe(item.name)}</strong><br><span class="dim">${safe(item.sku)}</span></td><td>${safe(item.category_label)}</td>
-      <td class="num">${money.format(item.price)} сом</td><td>${item.variants.map(v=>safe(v.size)+': '+v.stock).join(' · ')}</td><td><button class="edit-button" type="button" data-edit="${safe(item.sku)}">Изменить</button></td></tr>`).join('');
+    const phrase=(by('staff-product-search')?.value||'').trim().toLowerCase();
+    const visible=catalog.filter(item=>(item.name+' '+item.sku).toLowerCase().includes(phrase));
+    if(by('staff-product-count'))by('staff-product-count').textContent=quantity(visible.length,'товар','товара','товаров');
+    by('admin-items').innerHTML=visible.map(item=>`<tr><td><strong>${safe(item.name)}</strong><br><span class="dim">${safe(item.sku)}</span></td><td>${safe(item.category_label)}</td>
+      <td class="num">${money.format(item.price)} сом</td><td><span class="stock-label">В наличии</span>${item.variants.map(v=>safe(v.size)+': '+v.stock).join(' · ')}</td><td><button class="edit-button" type="button" data-edit="${safe(item.sku)}">Изменить</button></td></tr>`).join('');
   }
   function variant(size) {
     const match=selectedItem?.variants.find(v=>v.size===size);
@@ -881,6 +1130,7 @@ function manual(){
   }
   function edit(item){
     selectedItem=item;
+    if(by('quick-product-panel')){by('quick-product-panel').hidden=true;by('new-product').setAttribute('aria-expanded','false');}
     form.reset();
     by('manual-panel').hidden=false;
     status(by('manual-status'),'');
@@ -892,7 +1142,9 @@ function manual(){
     variant(selected.value);
     by('manual-panel').scrollIntoView({block:'nearest'});
   }
-  by('new-product').addEventListener('click',()=>edit(null));
+  by('staff-product-search')?.addEventListener('input',rows);
+  if(canUsePlus())mountQuickProduct(rows);
+  else by('new-product').addEventListener('click',()=>edit(null));
   by('admin-items').addEventListener('click',e=>{const button=e.target.closest('[data-edit]');if(button)edit(product(button.dataset.edit));});
   by('cancel-edit').addEventListener('click',()=>{by('manual-panel').hidden=true;});
   selected.addEventListener('change',()=>variant(selected.value));
@@ -915,21 +1167,179 @@ function manual(){
   rows();
 }
 
+function mountQuickProduct(updateProducts){
+  const trigger=by('new-product');
+  trigger.setAttribute('aria-controls','quick-product-panel');
+  trigger.setAttribute('aria-expanded','false');
+  by('workspace').insertAdjacentHTML('afterbegin',`<section id="quick-product-panel" class="team-panel quick-product" aria-labelledby="quick-product-title" hidden>
+    <header class="section-head"><div><h2 id="quick-product-title">Новая модель</h2><p class="quiet">Одна карточка для всех размеров.</p></div><button type="button" class="simple" id="quick-close">Свернуть форму</button></header>
+    <form id="quick-product-form" class="flow">
+      <div class="quick-product-main">
+        <div class="quick-photo" id="quick-photo-drop"><img id="quick-photo-preview" alt="Предпросмотр фото новой модели" hidden>
+          <label class="field">Главное фото<input id="quick-photo" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <p class="small quiet" id="quick-photo-note" role="status">Перетащите фото сюда или выберите файл.</p>
+          <button type="button" class="simple small" id="quick-photo-remove" hidden>Убрать фото</button>
+        </div>
+        <div class="two quick-product-fields">
+          <label class="field">Название<input name="name" maxlength="100" required></label>
+          <label class="field">Артикул<input name="sku" maxlength="40" minlength="2" autocomplete="off" required></label>
+          <label class="field">Категория<select name="category">${options(categories)}</select></label>
+          <label class="field">Цвет<input name="color" maxlength="50" required></label>
+          <label class="field">Цена, сом<input name="price" type="number" min="1" max="2000000" required></label>
+        </div>
+      </div>
+      <fieldset class="quick-size-block"><legend>Размеры и остатки</legend>
+        <div class="chips quick-size-buttons" role="group" aria-label="Выберите размеры">${preferredSizes.filter(Boolean).map(size=>`<button class="chip" type="button" data-quick-size="${size}" aria-pressed="false">${size}</button>`).join('')}</div>
+        <div class="quick-custom"><label class="field">Другой размер<input id="quick-custom-size" maxlength="12" placeholder="Например, 58"></label><button class="button" type="button" id="quick-add-size">Добавить</button></div>
+        <p id="quick-size-alert" class="inline-status" role="status"></p><div class="quick-stock-grid" id="quick-stock-grid"></div>
+        <details id="quick-measurements" hidden><summary>Добавить мерки изделий</summary><div id="quick-measurement-grid"></div></details>
+      </fieldset>
+      <label class="field">Описание, если есть<textarea name="description" maxlength="450"></textarea></label>
+      <div class="batch-actions"><button class="button solid" id="quick-publish" type="submit">Опубликовать товар</button><a class="simple" id="quick-product-link" target="_blank" rel="noopener" hidden>Открыть карточку ↗</a></div>
+      <p class="inline-status" id="quick-product-status" role="status"></p>
+    </form></section>`);
+  const panel=by('quick-product-panel');
+  const form=by('quick-product-form');
+  const feedback=by('quick-product-status');
+  const custom=by('quick-custom-size');
+  const sizeAlert=by('quick-size-alert');
+  const sizes=new Map();
+  let photo,previewUrl;
+  function close(){
+    panel.hidden=true;
+    trigger.setAttribute('aria-expanded','false');
+    trigger.focus();
+  }
+  trigger.addEventListener('click',()=>{
+    by('manual-panel').hidden=true;
+    panel.hidden=false;
+    trigger.setAttribute('aria-expanded','true');
+    form.elements.name.focus({preventScroll:true});
+    panel.scrollIntoView({block:'start',behavior:'instant'});
+  });
+  by('quick-close').addEventListener('click',close);
+  function attachPhoto(file){
+    const note=by('quick-photo-note');
+    if(file&&(file.size>5*1024*1024||!file.size||(file.type&&!['image/jpeg','image/png','image/webp'].includes(file.type)))){
+      status(note,'Выберите фото JPG, PNG или WebP до 5 МБ.',true);
+      by('quick-photo').value='';
+      return;
+    }
+    if(previewUrl)URL.revokeObjectURL(previewUrl);
+    photo=file;
+    previewUrl=file?URL.createObjectURL(file):'';
+    const preview=by('quick-photo-preview');
+    preview.hidden=!file;
+    if(file)preview.src=previewUrl;else preview.removeAttribute('src');
+    by('quick-photo-remove').hidden=!file;
+    status(note,file?.name||'Перетащите фото сюда или выберите файл.');
+  }
+  by('quick-photo').addEventListener('change',e=>{if(e.target.files[0])attachPhoto(e.target.files[0]);});
+  by('quick-photo-remove').addEventListener('click',()=>{by('quick-photo').value='';attachPhoto();by('quick-photo').focus();});
+  const drop=by('quick-photo-drop');
+  drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('is-dragging');});
+  drop.addEventListener('dragleave',e=>{if(!drop.contains(e.relatedTarget))drop.classList.remove('is-dragging');});
+  drop.addEventListener('drop',e=>{
+    e.preventDefault();
+    drop.classList.remove('is-dragging');
+    if(by('quick-publish').disabled)return;
+    if(e.dataTransfer.files.length===1){by('quick-photo').value='';attachPhoto(e.dataTransfer.files[0]);}
+    else status(by('quick-photo-note'),'Выберите один файл для главного фото.',true);
+  });
+  const ordered=()=>[...sizes.keys()].sort((a,b)=>{
+    const rank=value=>preferredSizes.includes(value)?preferredSizes.indexOf(value):preferredSizes.length;
+    return rank(a)-rank(b)||a.localeCompare(b,'ru',{numeric:true});
+  });
+  function renderSizes(){
+    form.querySelectorAll('[data-quick-size]').forEach(button=>button.setAttribute('aria-pressed',String(sizes.has(button.dataset.quickSize))));
+    const entries=ordered();
+    by('quick-stock-grid').innerHTML=entries.map(size=>`<div class="quick-stock"><label class="field">${safe(size)} · остаток<input type="number" min="0" max="100000" value="${safe(sizes.get(size).stock)}" data-size="${safe(size)}" data-variant-field="stock" required></label><button class="simple" type="button" data-remove-size="${safe(size)}" aria-label="Убрать размер ${safe(size)}">×</button></div>`).join('');
+    by('quick-measurements').hidden=!entries.length;
+    by('quick-measurement-grid').innerHTML=entries.map(size=>`<div class="quick-measurement"><strong>${safe(size)}</strong>
+      ${[['chest_cm','Грудь, см'],['waist_cm','Талия, см']].map(([field,label])=>`<label class="field">${label}<input type="number" min="45" max="230" step="0.1" value="${safe(sizes.get(size)[field])}" aria-label="${label}, размер ${safe(size)}" data-size="${safe(size)}" data-variant-field="${field}"></label>`).join('')}</div>`).join('');
+  }
+  function selectSize(size){
+    if(sizes.size>=24){status(sizeAlert,'В карточке может быть до 24 размеров.',true);return false;}
+    sizes.set(size,{stock:'0',chest_cm:'',waist_cm:''});
+    status(sizeAlert,'');
+    renderSizes();
+    return true;
+  }
+  function addCustom(){
+    const size=custom.value.trim().toUpperCase();
+    if(!/^[A-Z0-9./-]{1,12}$/.test(size)){status(sizeAlert,'Введите размер, например 58 или 52/54.',true);return;}
+    if(sizes.has(size)){status(sizeAlert,'Этот размер уже добавлен.',true);return;}
+    if(selectSize(size))custom.value='';
+    custom.focus();
+  }
+  form.addEventListener('click',e=>{
+    const toggle=e.target.closest('[data-quick-size]');
+    const remove=e.target.closest('[data-remove-size]');
+    if(toggle){
+      const size=toggle.dataset.quickSize;
+      if(!sizes.has(size)){selectSize(size);return;}
+      sizes.delete(size);
+      status(sizeAlert,'');
+      renderSizes();
+    }
+    if(remove){sizes.delete(remove.dataset.removeSize);renderSizes();custom.focus();}
+  });
+  form.addEventListener('input',e=>{
+    const field=e.target.dataset.variantField;
+    if(field)sizes.get(e.target.dataset.size)[field]=e.target.value;
+  });
+  form.addEventListener('invalid',e=>{
+    const disclosure=e.target.closest('#quick-measurements');
+    if(disclosure)disclosure.open=true;
+  },true);
+  by('quick-add-size').addEventListener('click',addCustom);
+  custom.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addCustom();}});
+  form.addEventListener('submit',e=>{
+    e.preventDefault();
+    if(!sizes.size){status(sizeAlert,'Выберите хотя бы один размер.',true);form.querySelector('[data-quick-size]').focus();return;}
+    busy(e.submitter,feedback,'Публикуем карточку…',async()=>{
+      by('quick-product-link').hidden=true;
+      const payload={...Object.fromEntries(new FormData(form)),variants:ordered().map(size=>({size,...sizes.get(size)}))};
+      const controls=[...form.elements].filter(control=>!control.disabled);
+      controls.forEach(control=>control.disabled=true);
+      try {
+        if(photo)payload.photo=await encodeFile(photo,5*1024*1024);
+        const saved=await api('/team/save',payload);
+        form.reset();sizes.clear();renderSizes();attachPhoto();
+        const link=by('quick-product-link');
+        link.href=productUrl(saved);link.hidden=false;
+        status(feedback,`Товар ${saved.sku} опубликован. ${quantity(saved.sizes,'размер сохранён','размера сохранены','размеров сохранено')}.`);
+        try {catalog=(await api('/catalog')).products;updateProducts();}
+        catch {status(feedback,'Товар опубликован. Обновите страницу, чтобы увидеть его в списке.');}
+      } finally {controls.forEach(control=>control.disabled=false);}
+    });
+  });
+}
+
 function intakePage(){
   const plus=canUsePlus();
   by('workspace').innerHTML=`<div class="admin-grid">
-    <section class="team-panel">
+    <section class="team-panel intake-panel">
       <h2>Файлы поставки</h2>
       <form id="intake-form" class="flow">
         <div class="two">
-          <div class="drop"><label class="field">1. Таблица товаров<input id="intake-file" type="file" accept=".xlsx,.csv" required></label><p>XLSX или CSV · одна строка на размер · до 300 строк</p></div>
-          <div class="drop"><label class="field">2. ZIP с фото, если нужны новые снимки<input id="intake-photos" type="file" accept=".zip"></label><p>В колонке image укажите название файла. Если фото называется как артикул, сайт подставит его сам.</p></div>
+          <div class="drop"><label class="field">Таблица товаров<input id="intake-file" type="file" accept=".xlsx,.csv" required></label><p>XLSX или CSV · одна строка на размер · до 300 строк</p></div>
+          <div class="drop"><label class="field">ZIP с фото, если нужны новые снимки<input id="intake-photos" type="file" accept=".zip"></label><p>Назовите фото как артикул или укажите имя файла в таблице.</p></div>
         </div>
+        ${plus?`<section class="intake-mapping" id="intake-mapping" aria-labelledby="intake-mapping-title" hidden>
+          <header><div><h3 id="intake-mapping-title">Колонки таблицы</h3><p class="quiet small">Например, сопоставьте «Код модели» с полем «Артикул».</p></div><span id="intake-mapping-state" class="intake-mapping-state" role="status" hidden></span></header>
+          <div class="intake-mapping-grid" id="intake-required"></div>
+          <details class="intake-optional"><summary>Дополнительные поля</summary><div class="intake-mapping-grid" id="intake-optional"></div></details>
+          <label class="intake-remember"><input type="checkbox" id="intake-remember"> Запомнить колонки для этого формата</label>
+          <p class="quiet small" id="intake-format-note">Сайт подставит их при следующей загрузке таблицы с такими же заголовками.</p>
+        </section>`:''}
         <div class="batch-actions"><button class="button solid" id="intake-check" type="submit">Проверить перед загрузкой ↗</button>
           <a class="simple" href="/api/team/template">Скачать шаблон XLSX</a>
           ${session.demo?'<button class="simple" type="button" id="intake-example">Проверить пример</button>':''}</div>
       </form>
       <p class="inline-status" id="intake-status" role="status"></p>
+      ${plus&&session.demo?`<aside class="intake-demo-files"><h3>Тестовая поставка</h3><p class="quiet small">Две модели с размерами и нестандартными заголовками. Имена фото совпадают с артикулами.</p>
+        <a class="button" href="/api/team/example-table" download>Скачать тестовый Excel</a><a class="button" href="/api/team/example-photos" download>Скачать ZIP с фото</a></aside>`:''}
     </section>
     <section class="team-panel" id="draft-panel" hidden>
       <h2>Проверка черновика</h2><p id="draft-summary" class="quiet"></p>
@@ -938,15 +1348,75 @@ function intakePage(){
       <p id="publish-status" class="inline-status" role="status"></p>
     </section>
   </div>`;
-  let batch=null;
-  let revision=0;
-  let publishing=false;
   const form=by('intake-form');
+  const tableInput=by('intake-file');
+  const photoInput=by('intake-photos');
+  const check=by('intake-check');
+  const notice=by('intake-status');
+  const mappingPanel=by('intake-mapping');
+  let batch=null,revision=0,tableRevision=0,table=null,inspecting=false,checking=false,publishing=false;
+
+  function syncCheck(){
+    check.disabled=inspecting||checking||publishing||(plus&&!table);
+  }
   function invalidateDraft(){
     ++revision;
     batch=null;
     by('draft-panel').hidden=true;
     by('publish-batch').hidden=true;
+  }
+  function changed(message='Файлы изменились. Проверьте их перед публикацией.'){
+    const hasPreview=batch||!by('draft-panel').hidden||checking;
+    invalidateDraft();
+    if(hasPreview)status(notice,message);
+    return hasPreview;
+  }
+  function mappingNotice(message){
+    const marker=by('intake-mapping-state');
+    marker.hidden=!message;
+    marker.textContent=message;
+  }
+  function renderMapping(info){
+    const rows=[['','Выберите колонку'],...info.columns.map(column=>[column.key,`${column.label} · ${column.position}`])];
+    function fieldMarkup(field){
+      return `<div class="field"><label for="intake-column-${field.key}">${safe(field.label)}</label><select id="intake-column-${field.key}" aria-describedby="intake-sample-${field.key}" data-map-field="${field.key}"${field.required?' required':''}>${options(field.required?rows:[['','Пропустить'],...rows.slice(1)],info.mapping[field.key]||'')}</select><span id="intake-sample-${field.key}" class="quiet small intake-column-sample"></span></div>`;
+    }
+    by('intake-required').innerHTML=info.fields.filter(field=>field.required).map(fieldMarkup).join('');
+    by('intake-optional').innerHTML=info.fields.filter(field=>!field.required).map(fieldMarkup).join('');
+    mappingPanel.querySelector('details').open=false;
+    const remember=by('intake-remember');
+    remember.checked=info.can_remember;
+    remember.disabled=!info.can_remember;
+    by('intake-format-note').textContent=info.can_remember?'Сайт подставит их при следующей загрузке таблицы с такими же заголовками.':'Для запоминания названия колонок должны отличаться. Эту таблицу можно проверить вручную.';
+    mappingNotice(info.saved?'Сохранённые колонки подставлены':'');
+    mappingPanel.querySelectorAll('[data-map-field]').forEach(updateSample);
+    mappingPanel.hidden=false;
+  }
+  function updateSample(select){
+    const column=table.info.columns.find(item=>item.key===select.value);
+    select.nextElementSibling.textContent=column?.sample?'Например: '+column.sample:'';
+  }
+  async function inspect(hadPreview){
+    const call=++tableRevision;
+    const file=tableInput.files[0];
+    table=null;
+    mappingPanel.hidden=true;
+    // Hidden required fields must not intercept the native form validator for a new file.
+    by('intake-required').replaceChildren();
+    by('intake-optional').replaceChildren();
+    inspecting=!!file;
+    syncCheck();
+    if(!file){status(notice,'Выберите таблицу поставщика.');return;}
+    status(notice,'Читаем заголовки таблицы…');
+    try {
+      const base64=await encodeFile(file,6*1024*1024);
+      const info=await api('/team/import-columns',{name:file.name,table:base64});
+      if(call!==tableRevision)return;
+      table={base64,name:file.name,info};
+      renderMapping(info);
+      status(notice,hadPreview?'Файлы изменились. Проверьте их перед публикацией.':info.saved?'Сопоставление восстановлено. Проверьте поставку.':'Проверьте колонки и заполните пропуски.');
+    } catch(error){if(call===tableRevision)status(notice,error.message,true);}
+    finally{if(call===tableRevision){inspecting=false;syncCheck();}}
   }
   function show(result){
     batch=result.batch;
@@ -958,13 +1428,16 @@ function intakePage(){
     by('draft-errors').innerHTML=result.errors.map(error=>`<p class="checkpoint">Строка ${error.line} · ${safe(error.message)}</p>`).join('');
     by('publish-batch').hidden=!batch;
     status(by('publish-status'),batch?'Проверьте данные, затем опубликуйте.':'Исправьте ошибки в файле и загрузите его снова.');
-    status(by('intake-status'),'Таблица проверена.');
+    if(result.mapping_saved)mappingNotice('Сопоставление сохранено');
+    status(notice,result.mapping_saved?'Таблица проверена, колонки сохранены.':'Таблица проверена.');
+    if(plus)by('draft-panel').scrollIntoView({block:'nearest',behavior:'instant'});
   }
   async function preview(button,input){
-    if(publishing)return;
+    if(publishing||checking)return;
     invalidateDraft();
     const checked=revision;
-    await busy(button,by('intake-status'),'Читаем файлы…',async()=>{
+    checking=true;
+    await busy(button,notice,'Читаем файлы…',async()=>{
       try {
         const result=await api('/team/preview',await input());
         if(checked===revision)show(result);
@@ -972,25 +1445,36 @@ function intakePage(){
         if(checked===revision)throw error;
       }
     });
+    checking=false;
+    syncCheck();
   }
-  if(plus)form.addEventListener('change',()=>{
-    if(!batch&&by('draft-panel').hidden&&revision===0)return;
-    invalidateDraft();
-    status(by('intake-status'),'Файлы изменились. Проверьте их перед публикацией.');
-  });
+  if(plus){
+    tableInput.addEventListener('change',()=>inspect(changed()));
+    photoInput.addEventListener('change',()=>changed());
+    mappingPanel.addEventListener('change',event=>{
+      changed('Колонки изменились. Проверьте поставку заново.');
+      if(event.target.matches('[data-map-field]')){
+        updateSample(event.target);
+        mappingNotice('');
+      }
+    });
+    syncCheck();
+  }
   form.addEventListener('submit',e=>{
     e.preventDefault();
-    preview(e.submitter,async()=>{
-      const file=by('intake-file').files[0], photos=by('intake-photos').files[0];
-      return {name:file.name,table:await encodeFile(file,6*1024*1024),photos:photos?await encodeFile(photos,14*1024*1024):null};
-    });
+    const file=tableInput.files[0], photos=photoInput.files[0], selected=table;
+    if(!file||(plus&&!selected))return;
+    const mapping=plus?Object.fromEntries([...mappingPanel.querySelectorAll('[data-map-field]')].filter(field=>field.value).map(field=>[field.dataset.mapField,field.value])):null;
+    preview(e.submitter,async()=>({name:file.name,table:plus?selected.base64:await encodeFile(file,6*1024*1024),
+      photos:photos?await encodeFile(photos,14*1024*1024):null,mapping,signature:selected?.info.signature,
+      remember:plus&&by('intake-remember').checked}));
   });
   by('intake-example')?.addEventListener('click',e=>preview(e.currentTarget,async()=>({example:true})));
   by('publish-batch').addEventListener('click',e=>{
     if(!batch) return;
     busy(e.currentTarget,by('publish-status'),'Публикуем…',async()=>{
       publishing=true;
-      const controls=plus?[...form.querySelectorAll('button,input')].filter(control=>!control.disabled):[];
+      const controls=plus?[...form.querySelectorAll('button,input,select')].filter(control=>!control.disabled):[];
       controls.forEach(control=>control.disabled=true);
       try {
         const result=await api('/team/publish',{batch});
@@ -1000,6 +1484,7 @@ function intakePage(){
       } finally {
         publishing=false;
         controls.forEach(control=>control.disabled=false);
+        syncCheck();
       }
     });
   });
@@ -1092,9 +1577,11 @@ function renderLookDraft(){
       ${stale?`<p class="quiet small">Размер ${safe(size)} закончился. Выберите другой.</p>`:''}
     </div>`;
   }).join(''):'<p class="quiet">Добавьте вещи из каталога, образа или примерочной.</p>';
+  renderWardrobeLook();
   by('look-lines').querySelectorAll('[data-look-size]').forEach(select=>select.addEventListener('change',()=>{
     lookDraft[Number(select.dataset.lookSize)].size=select.value;
     saveLookDraft();
+    renderWardrobeLook();
   }));
   by('look-lines').querySelectorAll('[data-look-remove]').forEach(button=>button.addEventListener('click',()=>{
     const index=Number(button.dataset.lookRemove);
@@ -1153,9 +1640,10 @@ by('request-form').addEventListener('submit',e=>{
     if(plus&&lookRequestKey!==key)return;
     preparedCode=result.code;
     by('request-message').textContent=result.text;
-    by('send-whatsapp').href='https://wa.me/996705020099?text='+param(result.text);
+    by('send-whatsapp').href=whatsappUrl(result.text);
     by('request-output').hidden=false;
     status(by('request-status'),'Проверьте сообщение и откройте WhatsApp.');
+    refreshBuyerRequests?.();
     if(plus&&by('request-dialog').open){
       by('send-whatsapp').focus({preventScroll:true});
       by('send-whatsapp').scrollIntoView({behavior:'instant',block:'nearest'});
@@ -1163,13 +1651,15 @@ by('request-form').addEventListener('submit',e=>{
   });
 });
 by('send-whatsapp').addEventListener('click',()=>{
-  if(!canUsePlus()||!preparedCode)return;
-  const body=JSON.stringify({code:preparedCode});
+  if(canUsePlus()&&preparedCode)trackWhatsApp(preparedCode);
+});
+function trackWhatsApp(code){
+  const body=JSON.stringify({code});
   const payload=new Blob([body],{type:'application/json'});
   if(!navigator.sendBeacon?.('/api/request/whatsapp',payload)){
     fetch('/api/request/whatsapp',{method:'POST',headers:{'Content-Type':'application/json'},body,keepalive:true}).catch(()=>{});
   }
-});
+}
 
 function wiring(){
   document.querySelectorAll('[data-logout]').forEach(node=>node.addEventListener('click',async()=>{
