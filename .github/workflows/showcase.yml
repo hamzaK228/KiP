@@ -1,0 +1,44 @@
+name: Publish KiP design showcase
+
+on:
+  workflow_dispatch:
+    inputs:
+      media_origin:
+        description: HTTPS origin of the KiP preview containing the approved showcase photos
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kip-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the showcase
+        env:
+          MEDIA_ORIGIN: ${{ inputs.media_origin }}
+        run: |
+          python3 scripts/build_showcase.py --output _site --base "/${GITHUB_REPOSITORY#*/}" --media-source "$MEDIA_ORIGIN"
+          node --check _site/app.js
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
