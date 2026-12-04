@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#eeeae1">
+  <title>KiP Бишкек — мужская коллекция</title>
+  <link rel="icon" href="/media/kip-logo.png">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/plus.css">
+  <script src="/app.js" defer></script>
+  <noscript><style>.waiting{display:none}</style></noscript>
+</head>
+<body>
+  <a href="#main" class="skip">К содержимому</a>
+  <header class="topbar">
+    <nav class="nav shell" aria-label="Основные разделы">
+      <div class="nav-links"><a href="/catalog">Коллекция</a><a href="/fitting">Примерочная</a><a href="/stylist">Стилист</a></div>
+      <a class="nav-logo" href="/" aria-label="KiP, главная"><img src="/media/kip-logo.png" alt="KiP" width="112" height="32"></a>
+      <div class="nav-actions"><a id="account-link" href="/login">Войти <span aria-hidden="true">↗</span></a></div>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <p class="shell waiting" role="status">Открываем KiP…</p>
+    <noscript><section class="shell section"><h1>Мужская коллекция KiP</h1><p>Бишкек, Bishkek Park · 1-й этаж · ежедневно, 10:00–22:00</p><a class="simple" href="https://www.instagram.com/kip.kg/">Коллекция в Instagram ↗</a></section></noscript>
+  </main>
+  <footer class="footer">
+    <div class="shell footer-main">
+      <div><img src="/media/kip-logo-light.png" alt="KiP" width="114" height="34"><p>Мужская одежда в Бишкеке</p></div>
+      <div><a href="/catalog">Коллекция</a><a href="/fitting">Примерочная</a><a href="/stylist">Стилист</a></div>
+      <div><a href="/login?mode=staff">Для сотрудников</a><a href="https://www.instagram.com/kip.kg/" rel="noopener" target="_blank">Instagram ↗</a><span>Bishkek Park · 1-й этаж</span></div>
+    </div>
+  </footer>
+  <dialog id="request-dialog" aria-labelledby="request-title">
+    <div class="dialog-top"><h2 id="request-title">Вещи к примерке</h2><button id="close-request" class="icon-button" type="button" aria-label="Закрыть">×</button></div>
+    <p id="request-item" class="quiet"></p>
+    <form id="request-form" class="flow">
+      <label class="field">Размер<select name="size" id="request-size"></select></label>
+      <label class="field">Удобное время, если уже знаете<input name="time" maxlength="85" placeholder="Например, суббота после 16:00"></label>
+      <button class="button solid" type="submit">Подготовить сообщение</button>
+    </form>
+    <div id="request-output" hidden><pre id="request-message"></pre><a class="button solid" id="send-whatsapp" target="_blank" rel="noopener">Открыть WhatsApp ↗</a></div>
+    <p id="request-status" class="inline-status" role="status"></p>
+  </dialog>
+</body>
+</html>

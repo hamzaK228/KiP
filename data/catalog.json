@@ -1,0 +1,330 @@
+[
+  {
+    "name": "Комплект Tobacco",
+    "category": "outfit",
+    "source": "https://www.instagram.com/kip.kg/p/DgUdzmgMtnr/",
+    "detail": "Рубашка и брюки в близких коричневых оттенках.",
+    "set": "коричневая рубашка и брюки",
+    "preview": true,
+    "sku": "KIP-TOBACCO",
+    "color": "Шоколадный",
+    "price": 14900,
+    "photo": "/media/tobacco.webp",
+    "category_label": "Комплекты",
+    "featured": true,
+    "demo": true,
+    "variants": [
+      {
+        "size": "S",
+        "stock": 2,
+        "chest": 103,
+        "waist": 95
+      },
+      {
+        "size": "M",
+        "stock": 4,
+        "chest": 109,
+        "waist": 101
+      },
+      {
+        "size": "L",
+        "stock": 3,
+        "chest": 115,
+        "waist": 107
+      },
+      {
+        "size": "XL",
+        "stock": 1,
+        "chest": 121,
+        "waist": 113
+      }
+    ]
+  },
+  {
+    "name": "Куртка Graphite",
+    "category": "outer",
+    "source": "https://www.instagram.com/kip.kg/p/Dfo_0PBjJ0g/",
+    "detail": "Тёмная куртка на молнии, показанная с прямыми брюками.",
+    "set": "тёмная куртка и брюки",
+    "preview": true,
+    "sku": "KIP-GRAPHITE",
+    "color": "Графитовый",
+    "price": 18900,
+    "photo": "/media/graphite.webp",
+    "category_label": "Куртки",
+    "featured": false,
+    "demo": true,
+    "variants": [
+      {
+        "size": "S",
+        "stock": 2,
+        "chest": 104,
+        "waist": 96
+      },
+      {
+        "size": "M",
+        "stock": 4,
+        "chest": 110,
+        "waist": 102
+      },
+      {
+        "size": "L",
+        "stock": 0,
+        "chest": 116,
+        "waist": 108
+      },
+      {
+        "size": "XL",
+        "stock": 1,
+        "chest": 122,
+        "waist": 114
+      }
+    ]
+  },
+  {
+    "name": "Рубашка Stone",
+    "category": "shirt",
+    "source": "https://www.instagram.com/kip.kg/p/DgUdu7RsBOM/",
+    "detail": "Фактурная рубашка песочного оттенка.",
+    "set": "песочная фактурная рубашка",
+    "preview": true,
+    "sku": "KIP-STONE",
+    "color": "Песочный",
+    "price": 5900,
+    "photo": "/media/stone.webp",
+    "category_label": "Рубашки",
+    "featured": true,
+    "demo": true,
+    "variants": [
+      {
+        "size": "S",
+        "stock": 2,
+        "chest": 105,
+        "waist": 97
+      },
+      {
+        "size": "M",
+        "stock": 4,
+        "chest": 111,
+        "waist": 103
+      },
+      {
+        "size": "L",
+        "stock": 3,
+        "chest": 117,
+        "waist": 109
+      },
+      {
+        "size": "XL",
+        "stock": 1,
+        "chest": 123,
+        "waist": 115
+      }
+    ]
+  },
+  {
+    "name": "Кардиган Cocoa",
+    "category": "knit",
+    "source": "https://www.instagram.com/kip.kg/p/DfjeLyWs5AP/",
+    "detail": "Тёмный трикотажный верх со светлым воротником.",
+    "set": "тёмный кардиган",
+    "preview": false,
+    "sku": "KIP-COCOA",
+    "color": "Какао",
+    "price": 7900,
+    "photo": "/media/cocoa.webp",
+    "category_label": "Трикотаж",
+    "featured": false,
+    "demo": true,
+    "variants": [
+      {
+        "size": "S",
+        "stock": 2,
+        "chest": 103,
+        "waist": 95
+      },
+      {
+        "size": "M",
+        "stock": 4,
+        "chest": 109,
+        "waist": 101
+      },
+      {
+        "size": "L",
+        "stock": 3,
+        "chest": 115,
+        "waist": 107
+      },
+      {
+        "size": "XL",
+        "stock": 1,
+        "chest": 121,
+        "waist": 113
+      }
+    ]
+  },
+  {
+    "name": "Жилет Heritage",
+    "category": "knit",
+    "source": "https://www.instagram.com/kip.kg/p/DfjdTkBMxDC/",
+    "detail": "Трикотажный жилет поверх полосатой рубашки.",
+    "set": "трикотажный жилет и полосатая рубашка",
+    "preview": false,
+    "sku": "KIP-HERITAGE",
+    "color": "Коричневый",
+    "price": 6500,
+    "photo": "/media/heritage.webp",
+    "category_label": "Трикотаж",
+    "featured": false,
+    "demo": true,
+    "variants": [
+      {
+        "size": "S",
+        "stock": 2,
+        "chest": 104,
+        "waist": 96
+      },
+      {
+        "size": "M",
+        "stock": 4,
+        "chest": 110,
+        "waist": 102
+      },
+      {
+        "size": "L",
+        "stock": 3,
+        "chest": 116,
+        "waist": 108
+      },
+      {
+        "size": "XL",
+        "stock": 1,
+        "chest": 122,
+        "waist": 114
+      }
+    ]
+  },
+  {
+    "name": "Куртка Bordeaux",
+    "category": "outer",
+    "source": "https://www.instagram.com/kip.kg/p/DfjcPs6sUK3/",
+    "detail": "Верхний слой бордового оттенка с контрастными тёмными брюками.",
+    "set": "бордовая куртка",
+    "preview": false,
+    "sku": "KIP-BORDEAUX",
+    "color": "Бордовый",
+    "price": 15900,
+    "photo": "/media/bordeaux.webp",
+    "category_label": "Куртки",
+    "featured": true,
+    "demo": true,
+    "variants": [
+      {
+        "size": "S",
+        "stock": 2,
+        "chest": 105,
+        "waist": 97
+      },
+      {
+        "size": "M",
+        "stock": 4,
+        "chest": 111,
+        "waist": 103
+      },
+      {
+        "size": "L",
+        "stock": 3,
+        "chest": 117,
+        "waist": 109
+      },
+      {
+        "size": "XL",
+        "stock": 1,
+        "chest": 123,
+        "waist": 115
+      }
+    ]
+  },
+  {
+    "name": "Городской образ Mist",
+    "category": "outfit",
+    "source": "https://www.instagram.com/kip.kg/reel/De_i0eHM7p8/",
+    "detail": "Серый верх с оливковым слоем из ролика KiP.",
+    "set": "серая куртка из ролика",
+    "preview": false,
+    "sku": "KIP-MIST",
+    "color": "Серый",
+    "price": 13900,
+    "photo": "/media/mist.webp",
+    "category_label": "Комплекты",
+    "featured": false,
+    "demo": true,
+    "variants": [
+      {
+        "size": "S",
+        "stock": 2,
+        "chest": 103,
+        "waist": 95
+      },
+      {
+        "size": "M",
+        "stock": 4,
+        "chest": 109,
+        "waist": 101
+      },
+      {
+        "size": "L",
+        "stock": 3,
+        "chest": 115,
+        "waist": 107
+      },
+      {
+        "size": "XL",
+        "stock": 1,
+        "chest": 121,
+        "waist": 113
+      }
+    ]
+  },
+  {
+    "name": "Рубашки Pastels",
+    "category": "shirt",
+    "source": "https://www.instagram.com/kip.kg/p/Db_OzjOMKkm/",
+    "detail": "Рубашки светлых оттенков. Уточните цвет и размер у консультанта.",
+    "set": "светлая рубашка, цвет уточню",
+    "preview": false,
+    "sku": "KIP-PASTELS",
+    "color": "Голубой",
+    "price": 5500,
+    "photo": "/media/pastels.webp",
+    "category_label": "Рубашки",
+    "featured": false,
+    "demo": true,
+    "variants": [
+      {
+        "size": "S",
+        "stock": 2,
+        "chest": 104,
+        "waist": 96
+      },
+      {
+        "size": "M",
+        "stock": 4,
+        "chest": 110,
+        "waist": 102
+      },
+      {
+        "size": "L",
+        "stock": 3,
+        "chest": 116,
+        "waist": 108
+      },
+      {
+        "size": "XL",
+        "stock": 1,
+        "chest": 122,
+        "waist": 114
+      }
+    ]
+  }
+]
