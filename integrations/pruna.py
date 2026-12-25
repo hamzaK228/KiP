@@ -51,13 +51,15 @@ def _upload(image, key):
     return _url(payload["urls"]["get"], "/v1/files/")
 
 
-def generate(person, garment, key, *, turbo=True):
+def generate(person, garment, key, *, turbo=True, prompt=None):
     person_url = _upload(person, key)
-    garment_url = _upload(garment, key)
+    sources = garment if isinstance(garment, list) else [garment]
+    urls = [_upload(source, key) for source in sources]
     body = json.dumps({
         "input": {
             "person_image": person_url,
-            "garment_images": [garment_url],
+            "garment_images": urls,
+            **({"prompt": prompt} if prompt else {}),
             "turbo": turbo,
             "output_format": "jpg",
         }

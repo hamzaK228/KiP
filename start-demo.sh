@@ -8,6 +8,8 @@ case "${1:-plus}" in
 esac
 if [[ -n "${KIP_PYTHON:-}" ]]; then
   runner="$KIP_PYTHON"
+elif [[ -x .venv/bin/python ]]; then
+  runner=.venv/bin/python
 elif [[ -x "$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3" ]]; then
   runner="$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3"
 else

@@ -1,0 +1,12 @@
+# Замените shop.example.com на домен магазина. Сертификат HTTPS Caddy получает сам.
+shop.example.com {
+	# Фото до 20 МБ и архивы поставок. Сервер сам отклоняет тело больше 31 МБ.
+	request_body {
+		max_size 32MB
+	}
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:8000 {
+		# Сервер верит этому заголовку только при KIP_TRUSTED_PROXY=127.0.0.1.
+		header_up X-Real-IP {remote_host}
+	}
+}

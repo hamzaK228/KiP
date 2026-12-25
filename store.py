@@ -26,10 +26,16 @@ CREATE TABLE IF NOT EXISTS variants (
     sku TEXT REFERENCES products(sku) ON DELETE CASCADE, size TEXT NOT NULL,
     stock INTEGER NOT NULL CHECK(stock >= 0), chest REAL, waist REAL, PRIMARY KEY(sku,size)
 );
+CREATE TABLE IF NOT EXISTS hidden_products (sku TEXT PRIMARY KEY REFERENCES products(sku) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS media (name TEXT PRIMARY KEY, body BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS favorites (
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     sku TEXT REFERENCES products(sku) ON DELETE CASCADE, PRIMARY KEY(user_id,sku)
+);
+CREATE TABLE IF NOT EXISTS saved_outfits (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    signature TEXT NOT NULL, preferences TEXT NOT NULL,
+    PRIMARY KEY(user_id,signature)
 );
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY, created INTEGER NOT NULL, kind TEXT NOT NULL,
@@ -85,34 +91,72 @@ def check_password(password, stored):
     salt = bytes.fromhex(stored.split(":")[0])
     return hmac.compare_digest(hash_password(password,salt),stored)
 
+# Unknown emails are checked against this hash, so response time does not reveal who has an account.
+UNKNOWN_ACCOUNT = hash_password(secrets.token_urlsafe(24))
+
+def set_password(conn, user_id, password, expected=None):
+    """Save a new password and end every session. With expected, only if the stored hash is still that one."""
+    changed = conn.execute("UPDATE users SET password=? WHERE id=? AND (? IS NULL OR password=?)",
+                           (hash_password(password),user_id,expected,expected)).rowcount
+    if changed:
+        conn.execute("DELETE FROM sessions WHERE user_id=?",(user_id,))
+    return bool(changed)
+
 def account(conn, email, password, name, role="buyer"):
     cursor = conn.execute("INSERT INTO users(email,name,role,password) VALUES(?,?,?,?)",
                           (email,name,role,hash_password(password)))
     return conn.execute("SELECT id,email,name,role FROM users WHERE id=?",(cursor.lastrowid,)).fetchone()
+
+def delete_buyer(conn, user_id):
+    # Spending records stay for the monthly budget but no longer point to a person.
+    conn.execute("UPDATE tryon_usage SET user_id=0 WHERE user_id=?",(user_id,))
+    # The message can hold a name or phone typed into the visit time field.
+    conn.execute("UPDATE look_requests SET text='' WHERE buyer_id=?",(user_id,))
+    conn.execute("DELETE FROM users WHERE id=? AND role='buyer'",(user_id,))
 
 def image_upload(conn, name):
     row = conn.execute("SELECT body FROM media WHERE name=?",(name,)).fetchone()
     return row["body"] if row else None
 
 def put_product(conn, product):
-    payload = {key: value for key,value in product.items() if key not in ("sku","variants")}
+    payload = {key: value for key,value in product.items() if key not in ("sku","variants","hidden")}
     conn.execute("INSERT INTO products VALUES(?,?) ON CONFLICT(sku) DO UPDATE SET info=excluded.info",
                  (product["sku"],json.dumps(payload,ensure_ascii=False)))
     conn.executemany("""INSERT INTO variants VALUES(?,?,?,?,?) ON CONFLICT(sku,size)
         DO UPDATE SET stock=excluded.stock,chest=excluded.chest,waist=excluded.waist""",
         [(product["sku"],v["size"],v["stock"],v.get("chest"),v.get("waist")) for v in product["variants"]])
 
-def products(conn):
+def products(conn, include_hidden=False):
     results=[]
+    hidden={row["sku"] for row in conn.execute("SELECT sku FROM hidden_products")}
     variants={}
     for row in conn.execute("SELECT * FROM variants ORDER BY rowid"):
         variants.setdefault(row["sku"],[]).append({key:row[key] for key in ("size","stock","chest","waist")})
     for row in conn.execute("SELECT * FROM products ORDER BY rowid"):
-        results.append(dict(json.loads(row["info"]),sku=row["sku"],variants=variants.get(row["sku"],[])))
+        if row["sku"] in hidden and not include_hidden:
+            continue
+        results.append(dict(json.loads(row["info"]),sku=row["sku"],variants=variants.get(row["sku"],[]),
+                            hidden=row["sku"] in hidden))
     return results
 
-def find_product(conn, sku):
-    return next((product for product in products(conn) if product["sku"]==sku),None)
+def find_product(conn, sku, include_hidden=False):
+    return next((product for product in products(conn,include_hidden) if product["sku"]==sku),None)
+
+def set_hidden(conn, sku, hidden):
+    if hidden:
+        conn.execute("INSERT OR IGNORE INTO hidden_products(sku) VALUES(?)",(sku,))
+    else:
+        conn.execute("DELETE FROM hidden_products WHERE sku=?",(sku,))
+
+def saved_outfits(conn, user_id):
+    rows=conn.execute("SELECT signature,preferences FROM saved_outfits WHERE user_id=? ORDER BY rowid DESC",(user_id,))
+    return [dict(json.loads(row["preferences"]),id=row["signature"]) for row in rows]
+
+def save_outfit(conn,user_id,signature,preferences):
+    conn.execute("INSERT OR REPLACE INTO saved_outfits(user_id,signature,preferences) VALUES(?,?,?)",
+                 (user_id,signature,json.dumps(preferences)))
+    conn.executemany("INSERT OR IGNORE INTO favorites(user_id,sku) VALUES(?,?)",
+                     [(user_id,sku) for sku in signature.split(",")])
 
 def start_session(conn, user_id):
     token=secrets.token_urlsafe(32)
@@ -136,7 +180,7 @@ def analytics(conn,days,include_looks=False,request_code=""):
     since=int(time.time())-days*86400
     totals={row["kind"]:row["count"] for row in conn.execute(
         "SELECT kind,count(*) AS count FROM events WHERE created>=? GROUP BY kind",(since,))}
-    products_by_sku={p["sku"]:p for p in products(conn)}
+    products_by_sku={p["sku"]:p for p in products(conn,include_hidden=True)}
     best={}
     rows=list(conn.execute("""SELECT sku,kind,size,count(*) AS n FROM events
         WHERE created>=? AND sku IS NOT NULL AND kind!='whatsapp' GROUP BY sku,kind,size""",(since,)))
@@ -232,7 +276,7 @@ def request_page(conn, rows):
 
 
 def initialize(demo=False, staff_email=None, staff_password=None):
-    DB.parent.mkdir(exist_ok=True)
+    DB.parent.mkdir(parents=True,exist_ok=True)
     with database() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)

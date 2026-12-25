@@ -21,7 +21,7 @@ def available(product):
     return [v for v in product["variants"] if v["stock"]>0]
 
 def suggest(catalog,occasion,budget,size):
-    if occasion not in OCCASIONS:
+    if not isinstance(occasion,str) or occasion not in OCCASIONS:
         raise InputError("Выберите повод.")
     budget=numeric(budget,"Бюджет",1,2_000_000,True)
     size=str(size or "").strip().upper()[:12]

@@ -5,7 +5,7 @@ from http import HTTPStatus
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
-from server import Application, configure, response_headers
+from server import Application, configure
 
 
 class WSGIRequest(Application):
@@ -24,6 +24,8 @@ class WSGIRequest(Application):
             "Cookie": environ.get("HTTP_COOKIE", ""),
             "Content-Length": environ.get("CONTENT_LENGTH", ""),
             "Content-Type": environ.get("CONTENT_TYPE", ""),
+            "Accept-Encoding": environ.get("HTTP_ACCEPT_ENCODING", ""),
+            "If-None-Match": environ.get("HTTP_IF_NONE_MATCH", ""),
         }
         address = environ.get("REMOTE_ADDR", "")
         if trusted_proxy and address == trusted_proxy:
@@ -39,8 +41,11 @@ class WSGIRequest(Application):
     def origins(self):
         return {self.origin}
 
-    def send_payload(self, status, body, kind, headers=None, cache=False):
-        self.start_response(f"{status} {HTTPStatus(status).phrase}", response_headers(body, kind, headers, cache))
+    def base_url(self):
+        return self.origin
+
+    def transmit(self, status, headers, body):
+        self.start_response(f"{status} {HTTPStatus(status).phrase}", headers)
         self.response = [body]
 
 
@@ -69,5 +74,5 @@ def production():
     origin=os.environ["KIP_PUBLIC_ORIGIN"]
     database=os.environ["KIP_DB_PATH"]
     app=create_application(origin,trusted_proxy=os.getenv("KIP_TRUSTED_PROXY"))
-    configure(db=database)
+    configure(db=database, plan=os.getenv("KIP_PLAN") or "plus")
     return app

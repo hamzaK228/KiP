@@ -1,6 +1,9 @@
 import argparse
+import gzip
 import hashlib
+import html
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -10,10 +13,11 @@ import threading
 import time
 import urllib.error
 from collections import defaultdict,deque
+from functools import lru_cache
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs,urlsplit
+from urllib.parse import parse_qs,quote
 
 import assistance as ai
 import intake
@@ -34,7 +38,16 @@ TRYON_TURBO=True
 COOKIE="kip_session"
 MAX_BODY=31*1024*1024
 EMAIL=re.compile(r"^[^@\s]{1,80}@[^@\s.]+(?:\.[^@\s.]+)+$")
-PAGES={"/","/catalog","/fitting","/login","/account","/team","/stylist","/product"}
+PAGES={"/","/catalog","/fitting","/login","/account","/team","/stylist","/product","/privacy"}
+PRIVATE_PAGES={"/login","/account","/team"}
+# Scripts and styles are revalidated on every page, so a new release never mixes with old modules.
+REVALIDATE="no-cache"
+PHOTO="public, max-age=3600"
+# Upload names are content hashes, so a changed photo always gets a new address.
+IMMUTABLE="public, max-age=31536000, immutable"
+HEAD_TAGS=re.compile(r'<title>(.*?)</title>\s*<meta name="description" content="(.*?)">',re.S)
+GZIP=re.compile(r"\bgzip\b(?!\s*;\s*q=0(?:\.0*)?\s*(?:,|$))",re.I)
+log=logging.getLogger("kip")
 DEMO=False
 PLAN="plus"
 limits=defaultdict(deque)
@@ -43,6 +56,7 @@ photo_slots=threading.BoundedSemaphore(2)
 
 def public_catalog(catalog):
     for product in catalog:
+        product.pop("hidden",None)
         for variant in product["variants"]:
             variant["stock"]=int(variant["stock"]>0)
 
@@ -51,21 +65,47 @@ class Reject(Exception):
         self.status=status
         self.message=message
 
-def response_headers(body,kind,headers=None,cache=False):
+@lru_cache(maxsize=32)
+def compressed_asset(body):
+    return gzip.compress(body,6,mtime=0)
+
+def prepare_response(request_headers,status,body,kind,headers=None,cache=None):
+    """Return the status, headers and body after conditional-request and gzip handling."""
+    extra=[]
+    if cache:
+        # One weak tag covers both the plain and the compressed body.
+        tag=f'W/"{hashlib.sha256(body).hexdigest()[:32]}"'
+        extra.append(("ETag",tag))
+        known=[item.strip().removeprefix("W/") for item in (request_headers.get("If-None-Match") or "").split(",")]
+        if status==200 and tag.removeprefix("W/") in known:
+            status,body=304,b""
+    if kind.startswith(("text/","application/json","application/javascript","image/svg")):
+        extra.append(("Vary","Accept-Encoding"))
+        if len(body)>1024 and GZIP.search(request_headers.get("Accept-Encoding") or ""):
+            body=compressed_asset(body) if cache else gzip.compress(body,5,mtime=0)
+            extra.append(("Content-Encoding","gzip"))
+    if status!=304:
+        extra.append(("Content-Length",str(len(body))))
+    return status,response_headers(kind,headers,cache)+extra,body
+
+def response_headers(kind,headers,cache):
     return [
         ("Content-Type",kind),
-        ("Content-Length",str(len(body))),
         ("X-Content-Type-Options","nosniff"),
         ("Referrer-Policy","strict-origin-when-cross-origin"),
         ("X-Frame-Options","DENY"),
-        ("Cache-Control","public, max-age=3600" if cache else "no-store"),
+        ("Cache-Control",cache or "no-store"),
         ("Content-Security-Policy","default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
         *((headers or {}).items()),
     ]
 
 
 class Application:
+    """Request handling shared by the local server and the WSGI adapter, which provide transmit()."""
     secure_cookie=False
+
+    def send_payload(self,status,body,kind,headers=None,cache=None):
+        self.transmit(*prepare_response(self.headers,status,body,kind,headers,cache))
 
     def origins(self):
         return {"http://"+host for host in self.hosts()}
@@ -103,9 +143,13 @@ class Application:
             raise Reject(400,"Не удалось прочитать запрос.") from exc
         if not 0<count<=MAX_BODY:
             raise Reject(413,"Запрос слишком большой.")
+        raw=self.rfile.read(count)
         try:
-            value=json.loads(self.rfile.read(count))
-        except (json.JSONDecodeError,UnicodeDecodeError) as exc:
+            value=json.loads(raw.decode("utf-8"))
+            if b"\\ud" in raw or b"\\uD" in raw:
+                # Escaped unpaired surrogates pass the JSON parser but cannot be saved or sent back.
+                json.dumps(value,ensure_ascii=False).encode()
+        except (ValueError,RecursionError) as exc:
             raise Reject(400,"Не удалось прочитать запрос.") from exc
         if not isinstance(value,dict):
             raise Reject(400,"Не удалось прочитать запрос.")
@@ -145,13 +189,17 @@ class Application:
                 features["try_on"]=features["try_on"] and bool(TRYON_MONTHLY_LIMIT)
                 self.send_json({"user":dict(user) if user else None,"demo":DEMO,"plan":PLAN,"features":features})
             elif path=="/api/catalog":
-                catalog=store.products(conn)
-                if not user or user["role"]!="staff":
+                staff=bool(user) and user["role"]=="staff"
+                catalog=store.products(conn,include_hidden=staff)
+                if not staff:
                     public_catalog(catalog)
                 self.send_json({"products":catalog})
             elif path=="/api/favorites":
                 self.protect(user,"buyer")
                 self.send_json({"skus":[row["sku"] for row in conn.execute("SELECT sku FROM favorites WHERE user_id=?",(user["id"],))]})
+            elif path=="/api/account/outfits" and PLAN=="plus":
+                buyer=self.protect(user,"buyer")
+                self.send_json({"looks":store.saved_outfits(conn,buyer["id"])})
             elif path=="/api/account/requests" and PLAN=="plus":
                 buyer=self.protect(user,"buyer")
                 before=query.get("before",["0"])[0]
@@ -189,6 +237,34 @@ class Application:
             else:
                 raise Reject(404,"Страница не найдена.")
 
+    def update_outfits(self,conn,user_id,data):
+        key=data.get("id")
+        if not isinstance(key,str) or not re.fullmatch(r"[A-Z0-9_-]{2,40}(?:,[A-Z0-9_-]{2,40})?",key):
+            raise Reject(400,"Проверьте состав образа.")
+        skus=key.split(",")
+        if skus!=sorted(set(skus)):
+            raise Reject(400,"Проверьте состав образа.")
+        if data.get("remove") is True:
+            conn.execute("DELETE FROM saved_outfits WHERE user_id=? AND signature=?",(user_id,key))
+            return
+        budget=data.get("budget")
+        size=data.get("size")
+        colors=data.get("colors")
+        if (type(budget) is not int or not 1<=budget<=2_000_000
+                or not isinstance(size,str) or (size and not intake.SIZE.fullmatch(size))
+                or data.get("occasion") not in ("casual","date","office","event")
+                or data.get("style") not in ("smart","relaxed","classic")
+                or not isinstance(colors,list) or len(colors)>4
+                or any(color not in ("earth","neutral","cool","accent") for color in colors)):
+            raise Reject(400,"Проверьте параметры подбора.")
+        conn.execute("BEGIN IMMEDIATE")
+        items=[store.find_product(conn,sku) for sku in skus]
+        if any(not p or not any(not size or size==v["size"] for v in ai.available(p)) for p in items):
+            raise Reject(409,"Наличие изменилось. Обновите подборку.")
+        if sum(p["price"] for p in items)>budget:
+            raise Reject(409,"Образ больше не укладывается в бюджет. Обновите подборку.")
+        store.save_outfit(conn,user_id,key,{k:data[k] for k in ("occasion","style","size","budget","colors")})
+
     def post_api(self,path,data):
         if PLAN=="basic" and path in ("/api/photo","/api/stylist","/api/size","/api/look-request","/api/request/whatsapp"):
             raise Reject(404,"Эта функция доступна в расширенной версии.")
@@ -223,15 +299,26 @@ class Application:
                 self.send_json({})
                 return
             user=store.active_user(conn,self.cookie())
+            if path=="/api/account/outfits" and PLAN=="plus":
+                buyer=self.protect(user,"buyer")
+                self.update_outfits(conn,buyer["id"],data)
+                conn.commit()
+                self.send_json({"looks":store.saved_outfits(conn,buyer["id"])})
+                return
             if path=="/api/login":
                 self.throttle("login",20,300)
                 email,password=self.credentials(data)
                 known=conn.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone()
-                if not known or not store.check_password(password,known["password"]):
+                valid=store.check_password(password,known["password"] if known else store.UNKNOWN_ACCOUNT)
+                if not known or not valid:
                     raise Reject(401,"Проверьте email и пароль.")
                 role=data.get("role")
                 if role not in ("buyer","staff") or known["role"]!=role:
                     raise Reject(403,"Откройте раздел входа для вашей учётной записи.")
+                conn.execute("BEGIN IMMEDIATE")
+                # The password may have been changed while this one was being checked.
+                if not conn.execute("SELECT 1 FROM users WHERE id=? AND password=?",(known["id"],known["password"])).fetchone():
+                    raise Reject(401,"Проверьте email и пароль.")
                 self.auth_response(conn,{key:known[key] for key in ("id","email","name","role")})
                 return
             if path=="/api/register":
@@ -257,6 +344,20 @@ class Application:
                 conn.execute("DELETE FROM sessions WHERE token=?",(store.token_digest(self.cookie()),))
                 conn.commit()
                 self.send_json({},headers=self.session_header())
+                return
+            if path=="/api/password":
+                self.protect(user)
+                if DEMO and user["email"].endswith("@kip.invalid"):
+                    raise Reject(403,"У демонстрационной учётной записи нет пароля.")
+                self.throttle("password",10,900,identity=user["id"])
+                _,password=self.credentials({"email":user["email"],"password":data.get("password")})
+                current=data.get("current")
+                saved=conn.execute("SELECT password FROM users WHERE id=?",(user["id"],)).fetchone()["password"]
+                if not isinstance(current,str) or not store.check_password(current[:128],saved):
+                    raise Reject(403,"Текущий пароль не подошёл.")
+                if not store.set_password(conn,user["id"],password,expected=saved):
+                    raise Reject(409,"Пароль уже изменили. Войдите заново.")
+                self.auth_response(conn,user)
                 return
             if path.startswith("/api/team/"):
                 team=self.protect(user,"staff")
@@ -286,10 +387,12 @@ class Application:
                 size=data.get("size") or ""
                 if size and not any(v["size"]==size for v in product["variants"]):
                     raise Reject(400,"Выберите размер из карточки.")
+                if size and not any(v["size"]==size for v in ai.available(product)):
+                    raise Reject(409,f"Размера {size} сейчас нет в наличии. Обновите страницу и выберите другой.")
                 code="KIP-"+secrets.token_hex(5).upper()
                 store.record(conn,"request",sku,size,code)
                 time_text=str(data.get("time","")).strip()[:85]
-                message=f"Здравствуйте, KiP! Хочу примерить {product['name']} ({sku}).\nРазмер: {size or 'уточню'}\n"
+                message=f"Здравствуйте, KiP! Хочу примерить модель «{product['name']}» ({sku}).\nРазмер: {size or 'уточню'}\n"
                 if time_text:
                     message+=f"Удобное время: {time_text}\n"
                 message+=f"Код заявки: {code}\nПодтвердите, пожалуйста, наличие и время визита."
@@ -371,6 +474,15 @@ class Application:
             result=intake.publish(conn,team["id"],str(data.get("batch",""))[:150])
         elif path=="/api/team/save":
             result=self.save_team_product(conn,data)
+        elif path=="/api/team/visibility":
+            sku=data.get("sku")
+            if not isinstance(sku,str) or type(data.get("hidden")) is not bool:
+                raise Reject(400,"Не удалось прочитать запрос.")
+            conn.execute("BEGIN IMMEDIATE")
+            if not store.find_product(conn,sku,include_hidden=True):
+                raise Reject(404,"Товар не найден.")
+            store.set_hidden(conn,sku,data["hidden"])
+            result={"sku":sku,"hidden":data["hidden"]}
         elif path=="/api/team/request-status" and PLAN=="plus":
             code=str(data.get("code",""))[:30]
             next_status=data.get("status")
@@ -420,7 +532,7 @@ class Application:
         row=rows[0]
         photo=intake.safe_image(intake.decode(data["photo"],intake.MAX_IMAGE)) if data.get("photo") else None
         conn.execute("BEGIN IMMEDIATE")
-        previous=store.find_product(conn,row["sku"]) or {}
+        previous=store.find_product(conn,row["sku"],include_hidden=True) or {}
         if bulk and previous:
             raise Reject(409,"Такой артикул уже есть. Откройте его через список товаров.")
         update={"sku":row["sku"],"name":row["name"],"category":row["category"],"category_label":store.CATEGORIES[row["category"]],
@@ -443,30 +555,57 @@ class Application:
         with store.database() as conn:
             user=self.protect(store.active_user(conn,self.cookie()),"buyer")
         self.throttle("try-on-account",20,3600,identity=user["id"])
-        sku=str(data.get("sku",""))[:80]
+        lines=data.get("items",[{"sku":data.get("sku"),"size":data.get("size","")}])
+        if not isinstance(lines,list) or not 1<=len(lines)<=2 or not all(isinstance(line,dict) for line in lines):
+            raise Reject(400,"Выберите одну или две вещи.")
         person=intake.safe_image(intake.decode(data.get("photo"),intake.MAX_IMAGE))
+        garments,descriptions,skus=[],[],[]
+        kinds=set()
+        labels={"outer":"jacket","shirt":"shirt","knit":"knitwear","trousers":"trousers","outfit":"outfit"}
         with store.database() as conn:
-            product=store.find_product(conn,sku)
-            photo=product.get("photo") if product else None
-            if not photo:
-                raise Reject(400,"У этой модели пока нет фото для виртуальной примерки.")
-            if photo.startswith("/media/"):
-                filename=Path(photo).name
-                source=PRIVATE_MEDIA/filename
-                garment=source.read_bytes() if filename in PHOTO_NAMES and source.is_file() else None
-            elif photo.startswith("/uploads/"):
-                garment=store.image_upload(conn,Path(photo).name)
-            else:
+            for i,line in enumerate(lines,1):
+                sku=str(line.get("sku",""))
+                product=store.find_product(conn,sku)
+                if not product or not product.get("photo"):
+                    raise Reject(400,"У этой модели пока нет фото для виртуальной примерки.")
+                category=product["category"]
+                if category not in labels or category in kinds or (category=="outfit" and len(lines)>1):
+                    raise Reject(400,"Выберите вещи из разных категорий или один готовый комплект.")
+                kinds.add(category)
+                size=line.get("size","")
+                if not isinstance(size,str) or not any(not size or v["size"]==size for v in ai.available(product)):
+                    raise Reject(409,"Выбранного размера уже нет. Обновите подборку.")
+                photo=product["photo"]
                 garment=None
-        if not garment:
-            raise Reject(400,"Для этой модели пока нет фотографии для примерки.")
-        garment=intake.safe_image(garment)
+                if photo.startswith("/media/"):
+                    filename=Path(photo).name
+                    source=PRIVATE_MEDIA/filename
+                    if filename in PHOTO_NAMES and source.is_file():
+                        garment=source.read_bytes()
+                elif photo.startswith("/uploads/"):
+                    garment=store.image_upload(conn,Path(photo).name)
+                if not garment:
+                    raise Reject(400,"Для этой модели пока нет фотографии для примерки.")
+                garments.append(intake.safe_image(garment))
+                skus.append(sku)
+                # Specify the piece to extract from mixed lifestyle references.
+                subject={
+                    "KIP-TOBACCO":"brown shirt and matching trousers",
+                    "KIP-MIST":"grey jacket",
+                    "KIP-PASTELS":"light blue shirt",
+                    "KIP-HERITAGE":"knitted vest",
+                    "KIP-COCOA":"cardigan",
+                }.get(sku,labels[category])
+                descriptions.append(f"the {subject} from image {i}")
+        # Price per garment, not per request. A catalog set can include two pieces.
+        units=2 if "outfit" in kinds else len(garments)
+        estimate=(8 if TRYON_TURBO else 15)+8*(units-1)
         if not photo_slots.acquire(blocking=False):
             raise Reject(429,"Примерочная занята. Попробуйте через несколько секунд.")
         try:
             with store.database() as conn:
-                reserve(conn,user["id"],8 if TRYON_TURBO else 15,TRYON_MONTHLY_LIMIT)
-            result=pruna.generate(person,garment,key,turbo=TRYON_TURBO)
+                reserve(conn,user["id"],estimate,min(TRYON_MONTHLY_LIMIT,DEFAULT_BUDGET))
+            result=pruna.generate(person,garments,key,turbo=TRYON_TURBO,prompt=" and ".join(descriptions))
         except QuotaReached as exc:
             raise Reject(429,str(exc)) from exc
         except (ValueError,TypeError,KeyError,urllib.error.URLError,TimeoutError) as exc:
@@ -474,50 +613,122 @@ class Application:
         finally:
             photo_slots.release()
         with store.database() as conn:
-            store.record(conn,"try",sku)
+            for sku in skus:
+                store.record(conn,"try",sku)
         self.send_json({"image":result})
 
     def handle_route(self,post=False):
         try:
             if self.headers.get("Host") not in self.hosts():
                 raise Reject(421,"Откройте сайт по его настроенному адресу.")
-            parsed=urlsplit(self.path)
-            path=parsed.path
+            path,_,raw_query=self.path.partition("?")
             if post:
                 origin=self.headers.get("Origin")
                 if origin and origin not in self.origins():
                     raise Reject(403,"Запрос пришёл с другого сайта.")
                 return self.post_api(path,self.load_body())
             if path.startswith("/api/"):
-                return self.get_api(path,parse_qs(parsed.query))
+                return self.get_api(path,parse_qs(raw_query))
             if re.fullmatch(r"/uploads/[a-f0-9]{64}\.jpg",path):
                 with store.database() as conn:
                     result=store.image_upload(conn,Path(path).name)
                 if not result:
                     raise Reject(404,"Фото не найдено.")
-                return self.send_payload(200,result,"image/jpeg",cache=True)
+                return self.send_payload(200,result,"image/jpeg",cache=IMMUTABLE)
             if PLAN=="basic" and path in ("/fitting","/stylist"):
                 return self.send_payload(303,b"","text/plain",{"Location":"/catalog"})
             if path in PAGES:
-                return self.send_payload(200,(PUBLIC/"index.html").read_bytes(),"text/html; charset=utf-8")
+                return self.send_page(path,parse_qs(raw_query))
+            if path=="/robots.txt":
+                return self.send_payload(200,self.robots().encode(),"text/plain; charset=utf-8")
+            if path=="/sitemap.xml":
+                return self.send_payload(200,self.sitemap().encode(),"application/xml; charset=utf-8")
             if path.startswith("/media/") and path.count("/")==2:
                 name=path.rsplit("/",1)[1]
                 fallback=LOGO_FALLBACKS.get(name,"sample-photo.webp" if name in PHOTO_NAMES else None)
                 if fallback:
                     private=PRIVATE_MEDIA/name
                     image=private if private.is_file() else PUBLIC/"media"/fallback
-                    return self.send_payload(200,image.read_bytes(),mimetypes.guess_type(image)[0])
-            candidate=(PUBLIC/path.lstrip("/")).resolve()
-            if candidate.is_relative_to(PUBLIC) and candidate.is_file() and candidate.suffix in {".png",".webp",".jpg",".css",".js",".woff2",".svg"}:
+                    return self.send_payload(200,image.read_bytes(),mimetypes.guess_type(image)[0],cache=PHOTO)
+            candidate=self.public_file(path)
+            if candidate:
                 return self.send_payload(200,candidate.read_bytes(),mimetypes.guess_type(candidate)[0] or "application/octet-stream",
-                                         cache=candidate.parent.name=="media")
+                                         cache=REVALIDATE if candidate.suffix in (".css",".js") else PHOTO)
+            if path.rstrip("/") in PAGES:
+                address=path.rstrip("/")+("?"+quote(raw_query,safe="%=&+,;:@/?-._~!$'()*") if raw_query else "")
+                return self.send_payload(301,b"","text/plain",{"Location":address})
+            if "." not in path.rpartition("/")[2] and not path.startswith(("/media/","/uploads/")):
+                return self.send_page(path,{},404)
             raise Reject(404,"Страница не найдена.")
         except Reject as failure:
             self.send_json({"error":failure.message},failure.status)
         except intake.InputError as failure:
             self.send_json({"error":str(failure)},400)
         except (sqlite3.OperationalError,TimeoutError,OSError):
+            self.log_failure()
             self.send_json({"error":"Не удалось завершить запрос. Попробуйте ещё раз."},503)
+        except Exception:
+            self.log_failure()
+            self.send_json({"error":"На сервере произошла ошибка. Попробуйте ещё раз."},500)
+
+    def public_file(self,path):
+        try:
+            candidate=(PUBLIC/path.lstrip("/")).resolve()
+            if (candidate.is_relative_to(PUBLIC) and candidate.is_file()
+                    and candidate.suffix in {".png",".webp",".jpg",".css",".js",".woff2",".svg"}):
+                return candidate
+        except (OSError,ValueError):
+            pass  # The address is too long or cannot be a file name.
+        return None
+
+    def log_failure(self):
+        # The query string and body can hold personal data, so only the route is logged.
+        log.exception("Request failed: %s",ascii(self.path.partition("?")[0])[:200])
+
+    def base_url(self):
+        return "http://"+self.headers.get("Host")
+
+    def send_page(self,path,query,status=200):
+        """Serve the shared page shell with search and link-preview tags for this address."""
+        shell=(PUBLIC/"index.html").read_text(encoding="utf-8")
+        title,description=(html.unescape(value) for value in HEAD_TAGS.search(shell).groups())
+        address=path
+        image="/media/kip-logo.png"
+        if path=="/product":
+            with store.database() as conn:
+                product=store.find_product(conn,query.get("sku",[""])[0])
+            if product:
+                title=f"{product['name']} — KiP Бишкек"
+                price=f"{product['price']:,}".replace(",","\u00a0")
+                description=f"{product['category_label']} · {product['color']} · {price} сом. {product.get('detail') or ''}".strip()[:300]
+                address="/product?sku="+quote(product["sku"])
+                image=product.get("photo") or image
+            else:
+                status=404
+        tags=[f"<title>{html.escape(title)}</title>",f'<meta name="description" content="{html.escape(description)}">']
+        if status!=200 or path in PRIVATE_PAGES:
+            tags.append('<meta name="robots" content="noindex">')
+        else:
+            base=self.base_url()
+            tags.append(f'<link rel="canonical" href="{html.escape(base+address)}">')
+            tags.extend(f'<meta property="og:{key}" content="{html.escape(value)}">' for key,value in (
+                ("type","product" if path=="/product" else "website"),("site_name","KiP Бишкек"),("locale","ru_RU"),
+                ("title",title),("description",description),("url",base+address),("image",base+image)))
+        page=HEAD_TAGS.sub(lambda _:"\n  ".join(tags),shell,count=1)
+        self.send_payload(status,page.encode(),"text/html; charset=utf-8")
+
+    def robots(self):
+        # Pages are drawn in the browser from these two answers, so crawlers must be able to read them.
+        # Private pages stay open here and carry a noindex tag, which a blocked crawler would never see.
+        return ("User-agent: *\nAllow: /api/session\nAllow: /api/catalog\nDisallow: /api/\n\n"
+                f"Sitemap: {self.base_url()}/sitemap.xml\n")
+
+    def sitemap(self):
+        pages=["/","/catalog",*(["/fitting","/stylist"] if PLAN=="plus" else []),"/privacy"]
+        with store.database() as conn:
+            pages+=["/product?sku="+quote(product["sku"]) for product in store.products(conn)]
+        urls="".join(f"<url><loc>{html.escape(self.base_url()+page)}</loc></url>" for page in pages)
+        return f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>'
 
 class Handler(Application, BaseHTTPRequestHandler):
     def setup(self):
@@ -528,9 +739,9 @@ class Handler(Application, BaseHTTPRequestHandler):
         port=self.server.server_port
         return {f"127.0.0.1:{port}",f"localhost:{port}"}
 
-    def send_payload(self,status,body,kind,headers=None,cache=False):
+    def transmit(self,status,headers,body):
         self.send_response(status)
-        for name,value in response_headers(body,kind,headers,cache):
+        for name,value in headers:
             self.send_header(name,value)
         self.end_headers()
         if self.command == "HEAD":
@@ -551,6 +762,8 @@ class Handler(Application, BaseHTTPRequestHandler):
 
 def configure(*, demo=False, plan="plus", db=None):
     global DEMO, PLAN, TRYON_MONTHLY_LIMIT, TRYON_TURBO
+    if plan not in ("basic","plus"):
+        raise ValueError("KIP_PLAN must be basic or plus.")
     DEMO=demo
     PLAN=plan
     mode=os.getenv("KIP_PRUNA_MODE","turbo")
