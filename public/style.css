@@ -134,7 +134,7 @@ main>section.shell.section:has(>.page-head){padding-block-start:clamp(22px,3.4vw
 .kpis>div{padding:13px 15px;border-right:1px solid var(--line)}.kpis>div:last-child{border:0}
 .kpis span{font-size:12px;color:var(--quiet)}.kpis strong{font:500 47px/1.04 var(--display);display:block}
 .team-panel{border:1px solid var(--line);background:var(--light);padding:18px;margin-bottom:18px}
-.team-panel h2{font-size:36px;margin-bottom:11px}.table-wrap{overflow:auto}
+.team-panel h2{font-size:36px;margin-bottom:11px}.exchange-panel h2{font-variant-numeric:lining-nums}.exchange-panel summary{cursor:pointer}.table-wrap{overflow:auto}
 table{width:100%;border-collapse:collapse;font-size:13px}
 :is(th,td){text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-weight:400;color:var(--quiet);font-size:12px}

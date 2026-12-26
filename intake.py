@@ -22,7 +22,10 @@ COLUMN_LABELS={
     "price":"Цена, сом","size":"Размер","stock":"Остаток","chest_cm":"Обхват груди, см",
     "waist_cm":"Обхват талии, см","image":"Имя фото в ZIP","description":"Описание",
 }
-SKU=re.compile(r"^[A-Z0-9_-]{2,40}$")
+# Letters of any alphabet, because article codes in 1C are often Russian. A comma separates codes in saved outfits.
+# "12345.0" is a number spoiled by a spreadsheet, not a code.
+SKU=re.compile(r"(?=.{2,40}$)(?!\d+\.0$)[\w./-]+(?: [\w./-]+)*")
+LOOKALIKES=str.maketrans("АВЕКМНОРСТУХ","ABEKMHOPCTYX")
 SIZE=re.compile(r"^[A-Z0-9./-]{1,12}$")
 MAX_ROWS=300
 MAX_IMAGE=5*1024*1024
@@ -76,7 +79,8 @@ def zip_photos(raw):
                     raise InputError("В архиве есть некорректные пути.")
                 if not path.name or path.name.startswith(".") or path.suffix.lower() not in {".jpg",".jpeg",".png",".webp"}:
                     continue
-                filename=path.name.casefold()
+                # macOS stores й and ё in file names as two characters.
+                filename=unicodedata.normalize("NFC",path.name).casefold()
                 if filename in images:
                     raise InputError("В архиве повторяется имя фото: "+path.name)
                 if entry.file_size>MAX_IMAGE:
@@ -128,15 +132,27 @@ def numeric(value,label,minimum,maximum,required=False):
 def row_value(value,limit):
     return str(value or "").strip()[:limit]
 
+def clean_sku(value):
+    return " ".join(unicodedata.normalize("NFC",str(value or "")).split()).upper()[:80]
+
+def known_codes(conn):
+    """Map every article as it looks on screen to the way it is stored."""
+    return {row["sku"].translate(LOOKALIKES):row["sku"] for row in conn.execute("SELECT sku FROM products")}
+
+def check_code(codes,sku):
+    stored=codes.setdefault(sku.translate(LOOKALIKES),sku)
+    if stored!=sku:
+        raise InputError(f"Артикул выглядит как {stored}, но набран в другой раскладке. Исправьте русские и латинские буквы.")
+
 def normalize(record):
-    sku=row_value(record.get("sku"),80).upper()
+    sku=clean_sku(record.get("sku"))
     name=row_value(record.get("name"),100)
     category=row_value(record.get("category"),40).lower()
     category=next((key for key,label in CATEGORIES.items() if label.lower()==category),category)
     color=row_value(record.get("color"),50)
     size=row_value(record.get("size"),30).upper()
     if not SKU.fullmatch(sku):
-        raise InputError("Артикул должен содержать от 2 до 40 латинских букв, цифр, дефисов или подчёркиваний.")
+        raise InputError("В артикуле от 2 до 40 знаков: буквы, цифры, пробел, точка, дефис, подчёркивание или косая черта.")
     if not SIZE.fullmatch(size):
         raise InputError("Укажите размер латиницей или цифрами, например M, XL или 48.")
     if not name or not color:
@@ -216,6 +232,7 @@ def prepare(conn,user_id, raw,name, photo_zip=b"", *, mapping=None, signature=No
     indexes=field_indexes(columns,mapping)
     rows=[]
     errors=[]
+    codes=known_codes(conn)
     by_sku={}
     sizes=set()
     photo_by_sku={}
@@ -227,6 +244,7 @@ def prepare(conn,user_id, raw,name, photo_zip=b"", *, mapping=None, signature=No
         try:
             item=normalize({field:values[index] if index<len(values) else None for field,index in indexes.items()})
             sku=item["sku"]
+            check_code(codes,sku)
             key=(sku,item["size"])
             if key in sizes:
                 raise InputError("Этот артикул и размер уже есть в файле.")

@@ -69,6 +69,22 @@ CREATE TABLE IF NOT EXISTS imports (
 CREATE TABLE IF NOT EXISTS import_mappings (
     signature TEXT PRIMARY KEY, mapping TEXT NOT NULL, updated INTEGER NOT NULL
 );
+-- What 1C sent, see exchange.py. Products are linked by the 1C identifier, not by name.
+CREATE TABLE IF NOT EXISTS exchange_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, started INTEGER NOT NULL, updated INTEGER NOT NULL,
+    files TEXT NOT NULL DEFAULT '{}', full INTEGER NOT NULL DEFAULT 0, stepwise INTEGER NOT NULL DEFAULT 0, error TEXT
+);
+CREATE TABLE IF NOT EXISTS exchange_names (kind TEXT NOT NULL, ref TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(kind,ref));
+CREATE TABLE IF NOT EXISTS exchange_items (
+    ref TEXT PRIMARY KEY, sku TEXT, name TEXT NOT NULL, size TEXT, color TEXT, category TEXT NOT NULL,
+    removed INTEGER NOT NULL, problem TEXT, created INTEGER, changed INTEGER
+);
+CREATE INDEX IF NOT EXISTS exchange_items_sku ON exchange_items(sku);
+CREATE TABLE IF NOT EXISTS exchange_offers (
+    ref TEXT PRIMARY KEY, item TEXT NOT NULL, size TEXT, color TEXT, price INTEGER, stock INTEGER,
+    removed INTEGER NOT NULL, problem TEXT, run INTEGER
+);
+CREATE INDEX IF NOT EXISTS exchange_offers_item ON exchange_offers(item);
 """
 
 @contextmanager

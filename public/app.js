@@ -1182,7 +1182,7 @@ function manual(){
     <section class="team-panel admin-form" id="manual-panel" hidden><h2 id="manual-heading">Карточка товара</h2>
       <form id="manual-form" class="flow">
         <div class="two"><label class="field">Артикул<input name="sku" maxlength="40" required></label><label class="field">Название<input name="name" maxlength="100" required></label></div>
-        <div class="two"><label class="field">Категория<select name="category">${options(categories)}</select></label><label class="field">Цвет<input name="color" maxlength="50" required></label></div>
+        <div class="two"><label class="field">Категория<select name="category" required><option value="" disabled>Выберите категорию</option>${options(categories)}</select></label><label class="field">Цвет<input name="color" maxlength="50" required></label></div>
         <div class="two"><label class="field">Цена, сом<input name="price" type="number" min="1" max="2000000" required></label>
           <label class="field">Выбрать сохранённый размер<select id="variant-chooser"></select></label></div>
         <div class="two"><label class="field">Размер<input name="size" maxlength="12" required></label><label class="field">Остаток<input name="stock" type="number" min="0" max="100000" required></label></div>
@@ -1217,7 +1217,7 @@ function manual(){
     by('manual-panel').hidden=false;
     status(by('manual-status'),'');
     by('manual-heading').textContent=item?item.name:'Новый товар';
-    const fields={sku:item?.sku||'',name:item?.name||'',category:item?.category||'outer',color:item?.color||'',price:item?.price||'',description:item?.detail||''};
+    const fields={sku:item?.sku||'',name:item?.name||'',category:item?item.category:'outer',color:item?.color||'',price:item?.price||'',description:item?.detail||''};
     for(const [name,value] of Object.entries(fields))form.elements[name].value=value;
     form.elements.sku.readOnly=!!item;
     selected.innerHTML=options([...(item?.variants||[]).map(v=>[v.size,v.size]),['','Новый размер']],item?.variants[0]?.size||'');
@@ -1411,9 +1411,32 @@ function mountQuickProduct(updateProducts){
   });
 }
 
+async function showExchange(){
+  const panel=by('exchange-panel');
+  let exchange;
+  try {exchange=await api('/team/exchange');} catch {return;}
+  if(!exchange.enabled||!panel.isConnected)return;
+  const {last,waiting,problems}=exchange;
+  const when=last&&dateTime.format(last.updated*1000);
+  const message=!last?'Обменов ещё не было.':({
+    done:`Последний обмен: ${when}. Изменено товаров: ${last.changed}, новых: ${last.created}.`,
+    running:'Обмен идёт. Обновите страницу через минуту.',
+    interrupted:`Обмен прервался: ${when}. Запустите его в 1С ещё раз.`,
+    failed:`Обмен не удался: ${when}. ${last.error}`})[last.state];
+  panel.innerHTML=`<h2>Обмен с 1С</h2><div class="flow"><p class="inline-status" id="exchange-state"></p>
+    <p class="quiet small">Цены и остатки товаров из 1С меняйте в 1С: обмен заменит правки, сделанные на сайте.</p>
+    ${waiting?`<p>${quantity(waiting,'товар','товара','товаров')} из 1С ещё не на витрине. Добавьте фото, категорию и цвет, затем откройте покупателям. <a class="simple" href="/team?view=products">Открыть товары ↗</a></p>`:''}
+    ${problems.length?`<details><summary>Проверьте в 1С: ${exchange.problem_count}</summary>
+      ${problems.map(item=>`<p class="checkpoint">${safe(item.name)}${item.sku?' · '+safe(item.sku):''} · ${safe(item.problem)}</p>`).join('')}
+      ${exchange.problem_count>problems.length?`<p class="quiet small">Показаны первые ${problems.length}.</p>`:''}</details>`:''}</div>`;
+  status(by('exchange-state'),message,['failed','interrupted'].includes(last?.state));
+  panel.hidden=false;
+}
+
 function intakePage(){
   const plus=canUsePlus();
   by('workspace').innerHTML=`<div class="admin-grid">
+    <section class="team-panel exchange-panel" id="exchange-panel" aria-label="Обмен с 1С" hidden></section>
     <section class="team-panel intake-panel">
       <h2>Файлы поставки</h2>
       <form id="intake-form" class="flow">
@@ -1443,6 +1466,7 @@ function intakePage(){
       <p id="publish-status" class="inline-status" role="status"></p>
     </section>
   </div>`;
+  showExchange();
   const form=by('intake-form');
   const tableInput=by('intake-file');
   const photoInput=by('intake-photos');
