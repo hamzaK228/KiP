@@ -120,7 +120,7 @@ def numeric(value,label,minimum,maximum,required=False):
     try:
         number=float(str(value).strip().replace(" ","").replace(",","."))
     except (ValueError,TypeError) as exc:
-        raise InputError(label+" должно быть числом.") from exc
+        raise InputError(f"В поле «{label}» укажите число от {minimum} до {maximum}.") from exc
     if not minimum<=number<=maximum:
         raise InputError(f"{label}: допустимо от {minimum} до {maximum}.")
     return number
@@ -135,8 +135,14 @@ def normalize(record):
     category=next((key for key,label in CATEGORIES.items() if label.lower()==category),category)
     color=row_value(record.get("color"),50)
     size=row_value(record.get("size"),30).upper()
-    if not SKU.fullmatch(sku) or not SIZE.fullmatch(size) or not name or not color or category not in CATEGORIES:
-        raise InputError("Проверьте артикул, название, категорию, цвет и размер.")
+    if not SKU.fullmatch(sku):
+        raise InputError("Артикул должен содержать от 2 до 40 латинских букв, цифр, дефисов или подчёркиваний.")
+    if not SIZE.fullmatch(size):
+        raise InputError("Укажите размер латиницей или цифрами, например M, XL или 48.")
+    if not name or not color:
+        raise InputError("Заполните название товара." if not name else "Заполните цвет товара.")
+    if category not in CATEGORIES:
+        raise InputError("Укажите одну из категорий — "+", ".join(CATEGORIES.values())+".")
     price=numeric(record.get("price"),"Цена",1,2_000_000,True)
     stock=numeric(record.get("stock"),"Остаток",0,100_000,True)
     if stock!=int(stock) or price!=int(price):
@@ -212,7 +218,7 @@ def prepare(conn,user_id, raw,name, photo_zip=b"", *, mapping=None, signature=No
     errors=[]
     by_sku={}
     sizes=set()
-    image_names=set()
+    photo_by_sku={}
     for number, values in enumerate(incoming,2):
         if number>MAX_ROWS+1:
             raise InputError("Не более 300 строк за одну загрузку.")
@@ -235,10 +241,12 @@ def prepare(conn,user_id, raw,name, photo_zip=b"", *, mapping=None, signature=No
             fingerprint=(item["name"],item["category"],item["color"],item["price"])
             if sku in by_sku and by_sku[sku]!=fingerprint:
                 raise InputError("У одного артикула указаны разные название, категория, цвет или цена.")
+            if item["image"] and sku in photo_by_sku and photo_by_sku[sku]!=item["image"].casefold():
+                raise InputError(f"Для {sku} указаны разные фотографии. Выберите одно фото для всех размеров.")
             by_sku[sku]=fingerprint
             sizes.add(key)
             if item["image"]:
-                image_names.add(item["image"].casefold())
+                photo_by_sku[sku]=item["image"].casefold()
             rows.append(dict(item,line=number))
         except InputError as exc:
             errors.append({"line":number,"message":str(exc)})
@@ -254,8 +262,11 @@ def prepare(conn,user_id, raw,name, photo_zip=b"", *, mapping=None, signature=No
         conn.execute("DELETE FROM imports WHERE created<?",(int(time.time())-7200,))
         conn.execute("INSERT INTO imports(id,user_id,created,rows,files) VALUES(?,?,?,?,?)",
             (batch,user_id,int(time.time()),json.dumps(rows,ensure_ascii=False),
-             json.dumps({key:base64.b64encode(photos[key]).decode() for key in image_names})))
-    return {"batch":batch,"rows":rows,"errors":errors,"products":len(by_sku),"mapping_saved":remember and unique and not errors}
+             json.dumps({key:base64.b64encode(photos[key]).decode() for key in set(photo_by_sku.values())})))
+    # Reuse one thumbnail across every size of the same SKU.
+    thumbnails={sku:base64.b64encode(safe_image(photos[key],limit=len(photos[key]),max_dimension=144)).decode()
+                for sku,key in photo_by_sku.items()}
+    return {"batch":batch,"rows":rows,"thumbnails":thumbnails,"errors":errors,"products":len(by_sku),"mapping_saved":remember and unique and not errors}
 
 def publish(conn,user_id,batch):
     conn.execute("BEGIN IMMEDIATE")
@@ -264,14 +275,16 @@ def publish(conn,user_id,batch):
     if not saved:
         raise InputError("Черновик не найден. Загрузите таблицу заново.")
     rows=json.loads(saved["rows"])
+    skus={row["sku"] for row in rows}
+    hidden=sum(row["sku"] in skus for row in conn.execute("SELECT sku FROM hidden_products"))
     if saved["applied"]:
-        return {"published":len({row["sku"] for row in rows}),"already":True}
+        return {"published":len(skus),"hidden":hidden,"already":True}
     photos=json.loads(saved["files"])
     blocks={}
     for row in rows:
         sku=row["sku"]
         if sku not in blocks:
-            before=find_product(conn,sku) or {}
+            before=find_product(conn,sku,include_hidden=True) or {}
             blocks[sku]={"sku":sku,"name":row["name"],"category":row["category"],"category_label":CATEGORIES[row["category"]],
                          "color":row["color"],"price":row["price"],"detail":row["description"] or before.get("detail",""),
                          "source":before.get("source",""),"photo":before.get("photo"),"preview":before.get("preview",False),
@@ -286,7 +299,7 @@ def publish(conn,user_id,batch):
     for item in blocks.values():
         put_product(conn,item)
     conn.execute("UPDATE imports SET applied=1,files='{}' WHERE id=?",(batch,))
-    return {"published":len(blocks),"already":False}
+    return {"published":len(blocks),"hidden":hidden,"already":False}
 
 def workbook_bytes(title,headers,rows):
     document=Workbook()

@@ -1,0 +1,22 @@
+[Unit]
+Description=KiP storefront
+After=network.target
+
+[Service]
+User=kip
+Group=kip
+WorkingDirectory=/srv/kip/app
+EnvironmentFile=/etc/kip/kip.env
+RuntimeDirectory=kip
+Environment=XDG_RUNTIME_DIR=/run/kip PYTHONDONTWRITEBYTECODE=1
+# Один процесс обязателен: ограничения частоты запросов хранятся в его памяти.
+ExecStart=/srv/kip/venv/bin/gunicorn --workers 1 --threads 8 --timeout 120 --bind 127.0.0.1:8000 "wsgi:production()"
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/srv/kip/data
+
+[Install]
+WantedBy=multi-user.target

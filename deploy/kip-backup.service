@@ -1,0 +1,14 @@
+[Unit]
+Description=KiP database backup
+
+[Service]
+Type=oneshot
+User=kip
+Group=kip
+WorkingDirectory=/srv/kip/app
+ExecStart=/srv/kip/venv/bin/python scripts/backup.py --db /srv/kip/data/kip.sqlite --output /srv/kip/backups --keep 14
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/srv/kip/data /srv/kip/backups

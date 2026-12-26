@@ -7,7 +7,7 @@ import shutil
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-ROUTES = ("catalog", "product", "fitting", "stylist", "login", "account", "team")
+ROUTES = ("catalog", "product", "fitting", "stylist", "login", "account", "team", "privacy")
 MEDIA = (
     "bordeaux.webp", "cocoa.webp", "graphite.webp", "heritage.webp",
     "kip-logo-light.png", "kip-logo.png", "mist.webp", "pastels.webp",
@@ -72,7 +72,7 @@ def build(output, base, media_source):
         directory.mkdir(exist_ok=True)
         (directory / "index.html").write_text(html, encoding="utf-8")
 
-    for name in ("style.css", "plus.css", "plus-motion.js"):
+    for name in ("style.css", "plus.css", "plus-motion.js", "stylist.css", "stylist.js", "outfits.js", "fitting.js", "fitting.css", "sizing.js"):
         content = (source / name).read_text(encoding="utf-8")
         (output / name).write_text(paths(content), encoding="utf-8")
 
