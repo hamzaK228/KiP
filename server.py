@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs,quote
 
 import assistance as ai
+import exchange
 import intake
 import store
 from commerce.tryon_budget import DEFAULT_BUDGET, QuotaReached, reserve
@@ -62,6 +63,7 @@ def public_catalog(catalog):
 
 class Reject(Exception):
     def __init__(self,status,message):
+        super().__init__(message)
         self.status=status
         self.message=message
 
@@ -219,6 +221,9 @@ class Application:
                 if state not in ("all","open","purchased",*store.REQUEST_STATUSES) or not re.fullmatch(r"[0-9]{1,18}",before):
                     raise Reject(400,"Проверьте фильтры заявок.")
                 self.send_json(store.team_requests(conn,code,state,int(before)))
+            elif path=="/api/team/exchange":
+                self.protect(user,"staff")
+                self.send_json(exchange.summary(conn))
             elif path=="/api/team/template":
                 self.protect(user,"staff")
                 self.send_payload(200,intake.template_bytes(),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -239,10 +244,8 @@ class Application:
 
     def update_outfits(self,conn,user_id,data):
         key=data.get("id")
-        if not isinstance(key,str) or not re.fullmatch(r"[A-Z0-9_-]{2,40}(?:,[A-Z0-9_-]{2,40})?",key):
-            raise Reject(400,"Проверьте состав образа.")
-        skus=key.split(",")
-        if skus!=sorted(set(skus)):
+        skus=key.split(",") if isinstance(key,str) else []
+        if not 1<=len(skus)<=2 or skus!=sorted(set(skus)) or not all(intake.SKU.fullmatch(sku) for sku in skus):
             raise Reject(400,"Проверьте состав образа.")
         if data.get("remove") is True:
             conn.execute("DELETE FROM saved_outfits WHERE user_id=? AND signature=?",(user_id,key))
@@ -479,8 +482,11 @@ class Application:
             if not isinstance(sku,str) or type(data.get("hidden")) is not bool:
                 raise Reject(400,"Не удалось прочитать запрос.")
             conn.execute("BEGIN IMMEDIATE")
-            if not store.find_product(conn,sku,include_hidden=True):
+            product=store.find_product(conn,sku,include_hidden=True)
+            if not product:
                 raise Reject(404,"Товар не найден.")
+            if not data["hidden"] and (product["category"] not in store.CATEGORIES or not product["color"]):
+                raise Reject(409,"Сначала нажмите «Изменить» и заполните категорию и цвет.")
             store.set_hidden(conn,sku,data["hidden"])
             result={"sku":sku,"hidden":data["hidden"]}
         elif path=="/api/team/request-status" and PLAN=="plus":
@@ -535,6 +541,7 @@ class Application:
         previous=store.find_product(conn,row["sku"],include_hidden=True) or {}
         if bulk and previous:
             raise Reject(409,"Такой артикул уже есть. Откройте его через список товаров.")
+        intake.check_code(intake.known_codes(conn),row["sku"])
         update={"sku":row["sku"],"name":row["name"],"category":row["category"],"category_label":store.CATEGORIES[row["category"]],
                 "color":row["color"],"price":row["price"],"detail":row["description"],"photo":previous.get("photo"),
                 "source":previous.get("source",""),"featured":previous.get("featured",False),"preview":previous.get("preview",False),
@@ -622,6 +629,8 @@ class Application:
             if self.headers.get("Host") not in self.hosts():
                 raise Reject(421,"Откройте сайт по его настроенному адресу.")
             path,_,raw_query=self.path.partition("?")
+            if path==exchange.ROUTE and exchange.settings:
+                return self.send_exchange(parse_qs(raw_query),post)
             if post:
                 origin=self.headers.get("Origin")
                 if origin and origin not in self.origins():
@@ -670,6 +679,18 @@ class Application:
         except Exception:
             self.log_failure()
             self.send_json({"error":"На сервере произошла ошибка. Попробуйте ещё раз."},500)
+
+    def send_exchange(self,query,post):
+        """Answer 1C in its own text format: the first line is success or failure."""
+        status=200
+        try:
+            text=exchange.answer(self,query,post)
+        except (exchange.Failure,Reject) as failure:
+            text=f"failure\n{failure}"
+        except Exception:
+            self.log_failure()
+            status,text=500,"failure\nНа сайте произошла ошибка. Повторите обмен."
+        self.send_payload(status,text.encode(),"text/plain; charset=utf-8")
 
     def public_file(self,path):
         try:
@@ -776,6 +797,7 @@ def configure(*, demo=False, plan="plus", db=None):
         raise ValueError("KIP_TRYON_MONTHLY_MILLIUSD must be a nonnegative integer.") from exc
     if TRYON_MONTHLY_LIMIT < 0:
         raise ValueError("KIP_TRYON_MONTHLY_MILLIUSD must be a nonnegative integer.")
+    exchange.configure()
     if db:
         store.DB=Path(db)
     admin=os.getenv("KIP_ADMIN_EMAIL","").strip().lower()

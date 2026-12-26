@@ -22,6 +22,7 @@ class WSGIRequest(Application):
             "Host": environ.get("HTTP_HOST", ""),
             "Origin": environ.get("HTTP_ORIGIN", ""),
             "Cookie": environ.get("HTTP_COOKIE", ""),
+            "Authorization": environ.get("HTTP_AUTHORIZATION", ""),
             "Content-Length": environ.get("CONTENT_LENGTH", ""),
             "Content-Type": environ.get("CONTENT_TYPE", ""),
             "Accept-Encoding": environ.get("HTTP_ACCEPT_ENCODING", ""),
